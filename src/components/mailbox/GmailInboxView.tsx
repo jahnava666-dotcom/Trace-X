@@ -93,20 +93,22 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
     fetchMessages();
   }, [fetchStatus, fetchMessages]);
 
-  // Resilient count computation matching mailbox messages
-  const totalEmailsCount = status.totalSynced > 0
+  // Resilient count computation matching mailbox telemetry:
+  // A valid API value of 0 must strictly remain 0.
+  // Fall back to local message analysis only if the field is undefined or null.
+  const totalEmailsCount = typeof status.totalSynced === 'number'
     ? status.totalSynced
-    : (totalCount > 0 ? totalCount : messages.length);
+    : (typeof totalCount === 'number' ? totalCount : messages.length);
 
-  const threatsDetectedCount = status.spamCount > 0
+  const threatsDetectedCount = typeof status.spamCount === 'number'
     ? status.spamCount
     : messages.filter(m => m.folder === 'spam').length;
 
-  const genuineEmailsCount = status.genuineCount > 0
+  const genuineEmailsCount = typeof status.genuineCount === 'number'
     ? status.genuineCount
     : messages.filter(m => m.folder === 'genuine').length;
 
-  const pendingReviewCount = status.reviewCount > 0
+  const pendingReviewCount = typeof status.reviewCount === 'number'
     ? status.reviewCount
     : messages.filter(m => m.folder === 'review').length;
 

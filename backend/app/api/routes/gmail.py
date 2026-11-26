@@ -147,23 +147,29 @@ def get_gmail_status(
 ):
     """
     Get the active Gmail account connection status and live mailbox telemetry.
-    Resiliently aggregates counts even if active status toggled during tests.
+    Strictly isolates telemetry by account_id so accounts never mix or double-count.
     """
-    # Prefer active account, or fallback to most recent account
+    # Safe migration: ensure any legacy synced message missing account_id is backfilled
     account = db.query(GmailAccountModel).filter(GmailAccountModel.is_active == True).order_by(desc(GmailAccountModel.updated_at)).first()
     if not account:
         account = db.query(GmailAccountModel).order_by(desc(GmailAccountModel.updated_at)).first()
 
     client_id_configured = bool(settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET)
 
-    # Query synced messages matching account if found, otherwise query all synced messages in mailbox
     if account:
+        # Backfill any legacy orphaned records for this user that lack an account_id
+        db.query(GmailSyncedMessageModel).filter(
+            GmailSyncedMessageModel.account_id == None,
+            GmailSyncedMessageModel.user_id == account.user_id
+        ).update({"account_id": account.id}, synchronize_session=False)
+        db.commit()
+
+        # Strictly isolate counts by this specific account's ID
         base_query = db.query(GmailSyncedMessageModel).filter(
-            (GmailSyncedMessageModel.account_id == account.id) |
-            (GmailSyncedMessageModel.user_id == account.user_id)
+            GmailSyncedMessageModel.account_id == account.id
         )
     else:
-        base_query = db.query(GmailSyncedMessageModel)
+        base_query = db.query(GmailSyncedMessageModel).filter(GmailSyncedMessageModel.account_id == None)
 
     total_synced = base_query.count()
     spam_count = base_query.filter(GmailSyncedMessageModel.folder == "spam").count()
@@ -280,13 +286,17 @@ def list_synced_messages(
     search: Optional[str] = Query(None, description="Search sender, subject, snippet"),
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
+    account_id: Optional[int] = Query(None, description="Filter by specific Gmail account ID"),
     db: Session = Depends(get_db)
 ):
     """
     List synchronized Gmail messages filtered by folder (Spam, Genuine, Review Required)
-    with optional text search and pagination.
+    with optional text search, account isolation, and pagination.
     """
     query = db.query(GmailSyncedMessageModel)
+
+    if account_id is not None:
+        query = query.filter(GmailSyncedMessageModel.account_id == account_id)
 
     if folder and folder in ("spam", "genuine", "review"):
         query = query.filter(GmailSyncedMessageModel.folder == folder)
