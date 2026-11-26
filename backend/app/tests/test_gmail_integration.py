@@ -1,4 +1,5 @@
 import unittest
+import asyncio
 from datetime import datetime
 from fastapi.testclient import TestClient
 
@@ -340,6 +341,56 @@ class TestGmailIntegration(unittest.TestCase):
             self.db.delete(synced)
         self.db.delete(acc)
         self.db.commit()
+
+    def test_classification_accuracy_matrix(self):
+        """Test accuracy matrix across safe, urgency, spoofing, and link deception samples."""
+        from app.services.email_parser import parse_and_analyze_email
+
+        # 1. Clean corporate message
+        clean_raw = (
+            b"From: Ops <ops@trusted-firm.com>\r\n"
+            b"To: team@tracex.soc\r\n"
+            b"Subject: Maintenance Window Notice\r\n"
+            b"Authentication-Results: mx.google.com; spf=pass; dkim=pass; dmarc=pass\r\n"
+            b"Content-Type: text/plain; charset=utf-8\r\n\r\n"
+            b"Routine database maintenance scheduled for Sunday 02:00 UTC."
+        )
+        res_clean = asyncio.run(parse_and_analyze_email(clean_raw, filename="clean.eml"))
+        folder_clean, _, _ = GmailService.classify_email_verdict(
+            res_clean["riskScore"], res_clean["verdict"], res_clean["auth"], res_clean["signals"]
+        )
+        self.assertEqual(folder_clean, "genuine")
+
+        # 2. Urgency with valid SPF/DKIM (Must NEVER classify as safe solely for passing auth)
+        urgency_raw = (
+            b"From: Alerts <alerts@service.com>\r\n"
+            b"To: team@tracex.soc\r\n"
+            b"Subject: Action Required: Account Termination\r\n"
+            b"Authentication-Results: mx.google.com; spf=pass; dkim=pass; dmarc=pass\r\n"
+            b"Content-Type: text/plain; charset=utf-8\r\n\r\n"
+            b"Immediate action required: account will be suspended within 24 hours. Verify your credentials."
+        )
+        res_urg = asyncio.run(parse_and_analyze_email(urgency_raw, filename="urg.eml"))
+        folder_urg, _, _ = GmailService.classify_email_verdict(
+            res_urg["riskScore"], res_urg["verdict"], res_urg["auth"], res_urg["signals"]
+        )
+        self.assertNotEqual(folder_urg, "genuine", "Urgency phishing must never be classified as genuine even if SPF/DKIM pass")
+        self.assertIn(folder_urg, ("review", "spam"))
+
+        # 3. Anchor text deception
+        mismatch_raw = (
+            b"From: Service <service@notification.top>\r\n"
+            b"To: team@tracex.soc\r\n"
+            b"Subject: Account Verification\r\n"
+            b"Content-Type: text/html; charset=utf-8\r\n\r\n"
+            b"<html><body><a href=\"https://credential-stealer.xyz/login\">https://paypal.com/verify</a></body></html>"
+        )
+        res_mismatch = asyncio.run(parse_and_analyze_email(mismatch_raw, filename="mismatch.eml"))
+        folder_mismatch, _, _ = GmailService.classify_email_verdict(
+            res_mismatch["riskScore"], res_mismatch["verdict"], res_mismatch["auth"], res_mismatch["signals"]
+        )
+        self.assertEqual(folder_mismatch, "spam")
+        self.assertTrue(any(s["title"] == "Anchor Text Deception (Mismatched Link)" for s in res_mismatch["signals"]))
 
 if __name__ == "__main__":
     unittest.main()

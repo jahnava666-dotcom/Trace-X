@@ -146,8 +146,9 @@ class GmailService:
     def classify_email_verdict(risk_score: int, verdict: str, auth_summary: dict, signals: list) -> Tuple[str, str, str]:
         """
         Classify email into TRACE-X three-folder taxonomy:
-        - 'spam': Confirmed malicious or high-risk threat (score >= 60 or Critical/High Risk).
-        - 'genuine': Sufficiently low-risk with positive security verification (score < 30 and SPF/DKIM pass).
+        - 'spam': Confirmed malicious or high-risk threat (score >= 60, Critical/High Risk, or critical payload/spoofing signal).
+        - 'genuine': Sufficiently low-risk with verified positive security verification (score < 25, no threat signals, SPF/DKIM pass).
+                     Never classified as genuine solely because SPF, DKIM or DMARC passes.
         - 'review': Ambiguous, inconclusive, or suspicious messages requiring analyst review.
         Returns: (folder, display_verdict, explanation)
         """
@@ -155,8 +156,13 @@ class GmailService:
         dkim_status = (auth_summary.get("dkim") or {}).get("status", "").upper()
         dmarc_status = (auth_summary.get("dmarc") or {}).get("status", "").upper()
 
+        has_critical_signal = any(s.get("severity") == "critical" for s in signals)
+        has_high_signal = any(s.get("severity") == "high" for s in signals)
+        has_medium_signal = any(s.get("severity") == "medium" for s in signals)
+
         # 1. Spam / Threat Classification
-        if risk_score >= 60 or verdict in ("Critical Threat", "High Risk"):
+        # High composite score, critical verdict, or presence of confirmed critical payload/spoofing signals
+        if risk_score >= 60 or verdict in ("Critical Threat", "High Risk") or has_critical_signal:
             reason = f"Classified as Spam/Threat: Composite risk score is {risk_score}/100 with verdict '{verdict}'."
             if dmarc_status == "FAIL" or spf_status == "FAIL":
                 reason += f" Detected authentication failures (SPF: {spf_status}, DMARC: {dmarc_status})."
@@ -166,23 +172,37 @@ class GmailService:
             return "spam", "Spam / Threat", reason
 
         # 2. Genuine Classification
-        # Require score < 30 AND no severe header spoofing AND at least SPF or DKIM passing
-        has_auth_pass = (spf_status == "PASS" or dkim_status == "PASS" or dmarc_status == "PASS")
+        # NEVER classify as safe solely because SPF, DKIM or DMARC passes.
+        # Requires:
+        # a) Low threat score (< 25)
+        # b) Verdict is "Likely Safe"
+        # c) Clean authentication: SPF or DKIM passed, and NO failures (SPF/DKIM/DMARC != FAIL)
+        # d) ZERO critical, high, or medium threat signals (no urgency, no suspicious archives, no brand impersonation, no shortened URLs)
+        has_auth_pass = (spf_status == "PASS" or dkim_status == "PASS")
         has_auth_fail = (spf_status == "FAIL" or dkim_status == "FAIL" or dmarc_status == "FAIL")
+        has_threat_signals = (has_critical_signal or has_high_signal or has_medium_signal)
 
-        if risk_score < 30 and verdict == "Likely Safe" and has_auth_pass and not has_auth_fail:
+        if risk_score < 25 and verdict == "Likely Safe" and has_auth_pass and not has_auth_fail and not has_threat_signals:
             reason = (
                 f"Classified as Genuine: Low threat score ({risk_score}/100) backed by verified protocol "
                 f"authentication (SPF: {spf_status}, DKIM: {dkim_status}, DMARC: {dmarc_status}). "
-                f"No spoofing or phishing indicators observed."
+                f"No behavioral urgency, attachment droppers, or link deception indicators detected."
             )
             return "genuine", "Genuine", reason
 
-        # 3. Review Required (Ambiguous / Inconclusive)
+        # 3. Review Required (Ambiguous / Inconclusive / Soft-Failures / Urgency Tactics)
+        flagged_reasons = []
+        if has_threat_signals:
+            flagged_titles = [s.get("title") for s in signals if s.get("title")]
+            flagged_reasons.append(f"Forensic indicators: {', '.join(flagged_titles[:2])}")
+        if has_auth_fail:
+            flagged_reasons.append(f"Authentication failure alerts: SPF={spf_status or 'N/A'}, DMARC={dmarc_status or 'N/A'}")
+        elif not has_auth_pass:
+            flagged_reasons.append(f"Unverified authentication profile: SPF={spf_status or 'NONE'}, DKIM={dkim_status or 'NONE'}")
+
         reason = (
-            f"Classified as Review Required: Inconclusive forensic signals (Score: {risk_score}/100, "
-            f"Verdict: {verdict}). Authentication profile: SPF {spf_status or 'N/A'}, DKIM {dkim_status or 'N/A'}. "
-            f"Requires analyst inspection to confirm legitimacy."
+            f"Classified as Review Required: Inconclusive forensic signals (Score: {risk_score}/100, Verdict: {verdict}). "
+            f"{'; '.join(flagged_reasons) if flagged_reasons else 'Requires analyst review to confirm legitimacy.'}"
         )
         return "review", "Review Required", reason
 

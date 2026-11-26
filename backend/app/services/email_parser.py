@@ -1198,7 +1198,7 @@ async def parse_and_analyze_email(
     from_domain = extract_domain(from_addr)
     spf_res = verify_spf(from_domain, origin_ip, raw_headers_str)
     dkim_res = verify_dkim(raw_headers_str)
-    dmarc_res = verify_dmarc(from_domain, spf_res["status"], dkim_res["status"])
+    dmarc_res = verify_dmarc(from_domain, spf_res["status"], dkim_res["status"], raw_headers=raw_headers_str)
 
     auth_data = {
         "spf": spf_res,
@@ -1232,7 +1232,7 @@ async def parse_and_analyze_email(
         from_addr=from_addr,
         reply_to=reply_to,
         return_path=return_path,
-        body_text=body_text,
+        body_text=(body_text + " " + body_html).strip(),
         raw_headers=raw_headers_str,
         attachments=attachments,
         auth_results=auth_data,

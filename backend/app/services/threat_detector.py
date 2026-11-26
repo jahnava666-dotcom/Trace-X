@@ -11,6 +11,7 @@ TARGET_BRANDS = [
 ]
 
 SUSPICIOUS_TLDS = {".ru", ".top", ".xyz", ".tk", ".ml", ".ga", ".cf", ".gq", ".work", ".click", ".buzz", ".zip", ".mov"}
+SHORTENER_DOMAINS = {"bit.ly", "tinyurl.com", "t.co", "cutt.ly", "rb.gy", "is.gd", "ow.ly", "buff.ly", "goo.gl"}
 DANGEROUS_EXTENSIONS = {".exe", ".scr", ".vbs", ".bat", ".cmd", ".ps1", ".jar", ".js", ".iso", ".img", ".hta", ".wsf"}
 
 URGENCY_PATTERNS = [
@@ -18,11 +19,18 @@ URGENCY_PATTERNS = [
     r"immediate\s+action",
     r"account\s+(?:suspended|locked|terminated|blocked)",
     r"within\s+24\s+hours",
-    r"verify\s+your\s+(?:identity|account|credentials|card)",
-    r"unauthorized\s+(?:login|activity|transaction)",
-    r"payment\s+(?:overdue|declined|failed)",
+    r"verify\s+your\s+(?:identity|account|credentials|card|banking|details)",
+    r"unauthorized\s+(?:login|activity|transaction|access)",
+    r"payment\s+(?:overdue|declined|failed|confirmation)",
     r"security\s+alert",
-    r"password\s+expired"
+    r"password\s+(?:expired|reset|change\s+immediately)",
+    r"wire\s+transfer",
+    r"(?:bitcoin|crypto|btc)\s+(?:wallet|transfer|payment)",
+    r"gift\s+card",
+    r"(?:unpaid|overdue)\s+invoice",
+    r"(?:tax|irs)\s+refund",
+    r"payroll\s+update",
+    r"direct\s+deposit"
 ]
 
 def calculate_entropy(text: str) -> float:
@@ -117,6 +125,32 @@ def analyze_threats(
             "evidence": f"Reply-To: {reply_to}",
             "iconName": "MailWarning"
         })
+
+    # Display Name Brand Impersonation (e.g. "PayPal Support" <attacker@vps.net>)
+    display_name_match = re.search(r"^[\"']?([^\"'<]+)[\"']?\s*<", from_addr)
+    if display_name_match:
+        disp_name = display_name_match.group(1).lower()
+        for brand in TARGET_BRANDS:
+            if brand in disp_name and (not from_domain or brand not in from_domain):
+                signals.append({
+                    "id": f"sig-{len(signals) + 1}",
+                    "title": f"Display Name Brand Impersonation ({brand.capitalize()})",
+                    "category": "Header Integrity",
+                    "severity": "critical",
+                    "scoreImpact": 22,
+                    "explanation": f"From display name claims to represent '{brand}' but originates from unassociated domain '{from_domain}'.",
+                    "evidence": f"From Header: {from_addr}",
+                    "iconName": "UserX"
+                })
+                threat_intel_indicators.append({
+                    "indicator": from_addr,
+                    "type": "Sender Identity",
+                    "reputation": "Malicious",
+                    "details": f"Executive/Brand display name spoofing targeting '{brand}'.",
+                    "confidence": 96,
+                    "firstSeen": "Today"
+                })
+                break
 
     # 2. Authentication Failures
     spf_status = auth_results.get("spf", {}).get("status", "PASS")
@@ -220,6 +254,56 @@ def analyze_threats(
                     "reputation": "Malicious",
                     "details": f"Typosquatting spoofing '{brand}'. NameSilo / bulletproof hosting proxy.",
                     "confidence": 92,
+                    "firstSeen": "Today"
+                })
+                break
+
+        # Check for URL shorteners
+        if u_domain in SHORTENER_DOMAINS:
+            signals.append({
+                "id": f"sig-{len(signals) + 1}",
+                "title": f"Obfuscated / Shortened URL ({u_domain})",
+                "category": "Link Analysis",
+                "severity": "high",
+                "scoreImpact": 15,
+                "explanation": f"URL shortener '{u_domain}' conceals the true landing page destination.",
+                "evidence": f"Short link: {url}",
+                "iconName": "ExternalLink"
+            })
+            threat_intel_indicators.append({
+                "indicator": url,
+                "type": "URL",
+                "reputation": "Suspicious",
+                "details": f"Obfuscated shortener link redirecting through {u_domain}.",
+                "confidence": 88,
+                "firstSeen": "Today"
+            })
+
+    # Check for anchor text deception in HTML (e.g. text visibly says paypal.com but href goes to evil.com)
+    anchor_matches = re.findall(r'<a\s+[^>]*href=["\'](https?://[^"\']+)["\'][^>]*>(.*?)</a>', body_text, re.IGNORECASE | re.DOTALL)
+    for href_val, text_val in anchor_matches:
+        clean_text = re.sub(r'<[^>]+>', '', text_val).strip()
+        disp_domain_match = re.search(r'(?:https?://)?([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})', clean_text)
+        if disp_domain_match:
+            disp_domain = disp_domain_match.group(1).lower()
+            href_domain = extract_domain_from_url(href_val)
+            if href_domain and disp_domain and href_domain != disp_domain:
+                signals.append({
+                    "id": f"sig-{len(signals) + 1}",
+                    "title": "Anchor Text Deception (Mismatched Link)",
+                    "category": "Link Analysis",
+                    "severity": "critical",
+                    "scoreImpact": 25,
+                    "explanation": f"Hyperlink text visibly displays '{disp_domain}' but actually directs traffic to external destination '{href_domain}'.",
+                    "evidence": f"Displayed Text: {clean_text[:60]} -> Actual Href: {href_val}",
+                    "iconName": "AlertTriangle"
+                })
+                threat_intel_indicators.append({
+                    "indicator": href_val,
+                    "type": "URL",
+                    "reputation": "Malicious",
+                    "details": f"Credential harvesting anchor link disguised as {disp_domain}.",
+                    "confidence": 98,
                     "firstSeen": "Today"
                 })
                 break

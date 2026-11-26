@@ -53,8 +53,23 @@ def verify_spf(domain: Optional[str], sending_ip: Optional[str], raw_headers: st
 
     # If header verdict was recorded
     if header_verdict:
-        status = "PASS" if "PASS" in header_verdict else "FAIL"
-        summary = "SPF authentication passed on border gateway." if status == "PASS" else "The sending server is not authorized by the domain's SPF policy."
+        hv_upper = header_verdict.upper()
+        if "PASS" in hv_upper:
+            status = "PASS"
+            summary = "SPF authentication passed on border gateway."
+        elif "SOFTFAIL" in hv_upper:
+            status = "SOFTFAIL"
+            summary = "Upstream gateway evaluated SPF softfail (~all)."
+        elif "NEUTRAL" in hv_upper:
+            status = "NEUTRAL"
+            summary = "SPF evaluation is neutral (?all)."
+        elif "NONE" in hv_upper:
+            status = "NONE"
+            summary = "No SPF record published by sender domain."
+        else:
+            status = "FAIL"
+            summary = "The sending server is not authorized by the domain's SPF policy."
+
         return {
             "status": status,
             "label": f"SPF: {status}",
@@ -111,8 +126,8 @@ def verify_dkim(raw_headers: str) -> Dict[str, Any]:
 
     if not dkim_sig_match:
         return {
-            "status": "FAIL",
-            "label": "DKIM: MISSING",
+            "status": "NONE",
+            "label": "DKIM: NONE",
             "summary": "No DKIM signature found in email headers.",
             "technicalDetails": "Missing RFC 6376 DKIM-Signature header. Message integrity cannot be verified cryptographically.",
             "recordFound": None,
@@ -135,6 +150,24 @@ def verify_dkim(raw_headers: str) -> Dict[str, Any]:
                 "label": "DKIM: PASS",
                 "summary": f"Cryptographic DKIM signature verified for domain '{domain}'.",
                 "technicalDetails": f"DKIM verified by MTA gateway. Selector: {selector or 'default'}, Domain: {domain or 'origin'}.",
+                "recordFound": f"v=DKIM1; d={domain}; s={selector}",
+                "verificationSource": "header_telemetry"
+            }
+        elif "NONE" in upstream:
+            return {
+                "status": "NONE",
+                "label": "DKIM: NONE",
+                "summary": f"No DKIM verification asserted for domain '{domain}'.",
+                "technicalDetails": f"Upstream MTA reported dkim={upstream}.",
+                "recordFound": f"v=DKIM1; d={domain}; s={selector}",
+                "verificationSource": "header_telemetry"
+            }
+        elif "NEUTRAL" in upstream:
+            return {
+                "status": "NEUTRAL",
+                "label": "DKIM: NEUTRAL",
+                "summary": f"DKIM verification neutral for domain '{domain}'.",
+                "technicalDetails": f"Upstream MTA reported dkim={upstream}.",
                 "recordFound": f"v=DKIM1; d={domain}; s={selector}",
                 "verificationSource": "header_telemetry"
             }
@@ -176,8 +209,55 @@ def verify_dkim(raw_headers: str) -> Dict[str, Any]:
         "verificationSource": "live_dns"
     }
 
-def verify_dmarc(from_domain: Optional[str], spf_status: str, dkim_status: str) -> Dict[str, Any]:
-    """Verify DMARC alignment and query domain DMARC policy from live DNS."""
+def verify_dmarc(
+    from_domain: Optional[str],
+    spf_status: str,
+    dkim_status: str,
+    raw_headers: str = ""
+) -> Dict[str, Any]:
+    """Verify DMARC alignment and query domain DMARC policy from upstream headers or live DNS."""
+    # 1. Check if upstream border MTA evaluated DMARC in Authentication-Results
+    if raw_headers:
+        auth_res_dmarc_match = re.search(r"dmarc=([a-zA-Z]+)", raw_headers, re.IGNORECASE)
+        if auth_res_dmarc_match:
+            upstream = auth_res_dmarc_match.group(1).upper()
+            if "PASS" in upstream:
+                return {
+                    "status": "PASS",
+                    "label": "DMARC: PASS",
+                    "summary": "Upstream border gateway verified DMARC alignment.",
+                    "technicalDetails": f"Authentication-Results header recorded dmarc={upstream} for From domain '{from_domain}'.",
+                    "recordFound": f"dmarc={upstream}",
+                    "verificationSource": "header_telemetry"
+                }
+            elif "NONE" in upstream:
+                return {
+                    "status": "NONE",
+                    "label": "DMARC: NONE",
+                    "summary": "No DMARC policy published by sender domain (upstream evaluated).",
+                    "technicalDetails": f"Upstream border gateway recorded dmarc={upstream}.",
+                    "recordFound": None,
+                    "verificationSource": "header_telemetry"
+                }
+            elif "NEUTRAL" in upstream:
+                return {
+                    "status": "NEUTRAL",
+                    "label": "DMARC: NEUTRAL",
+                    "summary": "DMARC evaluation neutral on upstream gateway.",
+                    "technicalDetails": f"Upstream border gateway recorded dmarc={upstream}.",
+                    "recordFound": None,
+                    "verificationSource": "header_telemetry"
+                }
+            elif "FAIL" in upstream:
+                return {
+                    "status": "FAIL",
+                    "label": "DMARC: FAIL",
+                    "summary": "Upstream border gateway evaluated DMARC alignment failure.",
+                    "technicalDetails": f"Authentication-Results header recorded dmarc={upstream} for From domain '{from_domain}'.",
+                    "recordFound": f"dmarc={upstream}",
+                    "verificationSource": "header_telemetry"
+                }
+
     if not from_domain:
         return {
             "status": "FAIL",
@@ -209,10 +289,10 @@ def verify_dmarc(from_domain: Optional[str], spf_status: str, dkim_status: str) 
 
     if not dmarc_record:
         return {
-            "status": "FAIL" if not aligned else "NEUTRAL",
-            "label": "DMARC: NOT CONFIGURED" if aligned else "DMARC: FAIL",
-            "summary": "No DMARC policy published by sender domain." if not aligned else "SPF/DKIM passed, but domain has no strict DMARC enforcement.",
-            "technicalDetails": f"DNS query for '{dmarc_domain}' yielded no DMARC record. Domain is vulnerable to impersonation.",
+            "status": "NONE" if aligned else "FAIL",
+            "label": "DMARC: NONE" if aligned else "DMARC: FAIL",
+            "summary": "No DMARC policy published by sender domain." if not aligned else "SPF/DKIM passed, but domain publishes no DMARC record.",
+            "technicalDetails": f"DNS query for '{dmarc_domain}' yielded no DMARC TXT record. Domain is vulnerable to impersonation.",
             "recordFound": None,
             "verificationSource": "live_dns"
         }
