@@ -75,7 +75,7 @@ class Settings:
     # Google OAuth & Gmail API Integration
     GOOGLE_CLIENT_ID: str = os.getenv("GOOGLE_CLIENT_ID", "")
     GOOGLE_CLIENT_SECRET: str = os.getenv("GOOGLE_CLIENT_SECRET", "")
-    GOOGLE_REDIRECT_URI: str = os.getenv("GOOGLE_REDIRECT_URI", "http://localhost:5173/auth/callback/google")
+    GOOGLE_REDIRECT_URI: str = os.getenv("GOOGLE_REDIRECT_URI", "http://localhost:8000/api/gmail/oauth/callback")
     GMAIL_PUBSUB_TOPIC: str = os.getenv("GMAIL_PUBSUB_TOPIC", "")
     GMAIL_TOKEN_ENCRYPTION_KEY: str = os.getenv("GMAIL_TOKEN_ENCRYPTION_KEY", "tracex-secret-key-32-chars-aes")
     GMAIL_AUTO_SYNC_INTERVAL_SECONDS: int = int(os.getenv("GMAIL_AUTO_SYNC_INTERVAL_SECONDS", "300"))

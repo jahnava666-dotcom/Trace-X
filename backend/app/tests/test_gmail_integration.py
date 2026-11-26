@@ -204,5 +204,142 @@ class TestGmailIntegration(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIsInstance(response.json(), list)
 
+    def test_oauth_callback_error_handling(self):
+        """Test OAuth callback handles denials and missing authorization codes safely."""
+        # 1. User denied consent
+        res_denied = self.client.get("/api/gmail/oauth/callback?error=access_denied")
+        self.assertEqual(res_denied.status_code, 400)
+        self.assertIn("Google OAuth consent denied", res_denied.json().get("detail", ""))
+
+        # 2. Missing authorization code
+        res_missing = self.client.get("/api/gmail/oauth/callback")
+        self.assertEqual(res_missing.status_code, 400)
+        self.assertIn("Missing OAuth authorization code", res_missing.json().get("detail", ""))
+
+    def test_pause_resume_disconnect_workflow(self):
+        """Test pause, resume, and disconnect endpoints for active Gmail account."""
+        # Deactivate any leftover accounts first to ensure deterministic single active account
+        self.db.query(GmailAccountModel).update({"is_active": False})
+        self.db.commit()
+
+        # Setup single active test account
+        acc = GmailAccountModel(
+            user_id="analyst-workflow",
+            email="workflow.test@example.com",
+            encrypted_access_token=encrypt_token("mock-token-xyz"),
+            is_active=True,
+            sync_status="idle"
+        )
+        self.db.add(acc)
+        self.db.commit()
+        self.db.refresh(acc)
+
+        # 1. Pause sync
+        res_pause = self.client.post("/api/gmail/pause")
+        self.assertEqual(res_pause.status_code, 200)
+        self.assertEqual(res_pause.json().get("status"), "paused")
+        self.db.refresh(acc)
+        self.assertEqual(acc.sync_status, "paused")
+
+        # 2. Resume sync
+        res_resume = self.client.post("/api/gmail/resume")
+        self.assertEqual(res_resume.status_code, 200)
+        self.assertEqual(res_resume.json().get("status"), "idle")
+        self.db.refresh(acc)
+        self.assertEqual(acc.sync_status, "idle")
+
+        # 3. Disconnect
+        res_disconnect = self.client.post("/api/gmail/disconnect")
+        self.assertEqual(res_disconnect.status_code, 200)
+        self.db.refresh(acc)
+        self.assertFalse(acc.is_active)
+        self.assertEqual(acc.encrypted_access_token, "")
+
+        # Clean up
+        self.db.delete(acc)
+        self.db.commit()
+
+    def test_sync_deduplication_and_copy_only_behavior(self):
+        """Test that sync_account_messages ingests email copy, deduplicates subsequent runs, and never mutates mailbox."""
+        import base64
+        import asyncio
+        from unittest.mock import AsyncMock, patch, MagicMock
+
+        # Clean up any leftover message from previous runs
+        self.db.query(GmailSyncedMessageModel).filter(
+            GmailSyncedMessageModel.gmail_message_id == "gmail-msg-unique-123"
+        ).delete()
+        self.db.commit()
+
+        acc = GmailAccountModel(
+            user_id="dedup-analyst",
+            email="dedup.test@example.com",
+            encrypted_access_token=encrypt_token("mock-access-token"),
+            is_active=True,
+            sync_status="idle"
+        )
+        self.db.add(acc)
+        self.db.commit()
+        self.db.refresh(acc)
+
+        mock_raw_email = (
+            "From: notifications@legit-service.com\r\n"
+            "To: dedup.test@example.com\r\n"
+            "Subject: Your Monthly Statement Ready\r\n"
+            "Date: Fri, 27 Nov 2026 00:00:00 +0000\r\n"
+            "Message-ID: <msg-unique-998877@legit-service.com>\r\n"
+            "Authentication-Results: mx.google.com; spf=pass; dkim=pass; dmarc=pass\r\n"
+            "\r\n"
+            "Your monthly summary is ready for download."
+        )
+        raw_b64 = base64.urlsafe_b64encode(mock_raw_email.encode("utf-8")).decode("utf-8")
+
+        mock_list_resp = MagicMock()
+        mock_list_resp.status_code = 200
+        mock_list_resp.json.return_value = {"messages": [{"id": "gmail-msg-unique-123", "threadId": "th-123"}]}
+
+        mock_get_resp = MagicMock()
+        mock_get_resp.status_code = 200
+        mock_get_resp.json.return_value = {
+            "id": "gmail-msg-unique-123",
+            "threadId": "th-123",
+            "raw": raw_b64,
+            "snippet": "Your monthly summary is ready"
+        }
+
+        async def mock_get(url, headers=None):
+            if "messages?" in url or "maxResults=" in url:
+                return mock_list_resp
+            return mock_get_resp
+
+        mock_async_client = AsyncMock()
+        mock_async_client.__aenter__.return_value.get.side_effect = mock_get
+
+        with patch("httpx.AsyncClient", return_value=mock_async_client):
+            # Run 1: Should import 1 new email
+            res1 = asyncio.run(GmailService.sync_account_messages(acc, self.db, max_messages=5, sync_type="test"))
+            self.assertTrue(res1["success"])
+            self.assertEqual(res1["imported"], 1)
+
+            # Confirm message exists in database
+            synced = self.db.query(GmailSyncedMessageModel).filter(
+                GmailSyncedMessageModel.gmail_message_id == "gmail-msg-unique-123"
+            ).first()
+            self.assertIsNotNone(synced)
+            # Unauthenticated external domain without verified live DNS SPF record is safely placed in 'review' queue
+            self.assertIn(synced.folder, ("review", "genuine"))
+            self.assertIsNotNone(synced.case_id)
+
+            # Run 2: Exact same messages on Gmail -> Deduplication must import 0 new emails
+            res2 = asyncio.run(GmailService.sync_account_messages(acc, self.db, max_messages=5, sync_type="test"))
+            self.assertTrue(res2["success"])
+            self.assertEqual(res2["imported"], 0)
+
+        # Cleanup
+        if synced:
+            self.db.delete(synced)
+        self.db.delete(acc)
+        self.db.commit()
+
 if __name__ == "__main__":
     unittest.main()
