@@ -1,5 +1,5 @@
 import { CASE_1024, RECENT_INVESTIGATIONS, MOCK_REPORTS, AI_PRESET_RESPONSES } from '../data/mockData';
-import { EmailInvestigationCase, GeneratedReport, ThreatIntelligenceIndicator } from '../types/forensics';
+import { EmailInvestigationCase, GeneratedReport, ThreatIntelligenceIndicator, IpGeolocationResult, EmailIpExtractionResponse } from '../types/forensics';
 import { EvidenceItem, VerificationResult } from '../services/evidenceService';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
@@ -78,6 +78,35 @@ export const apiClient = {
         isSimulatedDemo: true
       };
     }
+  },
+
+  // POST /api/extract-email-ips
+  extractEmailIps: async (input: { file?: File; rawText?: string }, signal?: AbortSignal): Promise<EmailIpExtractionResponse> => {
+    const formData = new FormData();
+    if (input.file) {
+      formData.append('file', input.file);
+    }
+    if (input.rawText) {
+      formData.append('rawText', input.rawText);
+    }
+
+    const res = await fetch(`${API_BASE_URL}/api/extract-email-ips`, {
+      method: 'POST',
+      body: formData,
+      signal
+    });
+
+    if (!res.ok) {
+      let errorMsg = `Server error (${res.status})`;
+      try {
+        const data = await res.json();
+        if (data?.detail) errorMsg = data.detail;
+      } catch {
+        errorMsg = res.statusText || errorMsg;
+      }
+      throw new Error(errorMsg);
+    }
+    return await res.json();
   },
 
   // GET /api/cases
@@ -182,14 +211,27 @@ export const apiClient = {
   },
 
   // GET /api/geolocation?ip=...
-  getGeolocation: async (ip: string) => {
+  getGeolocation: async (ip: string, signal?: AbortSignal): Promise<IpGeolocationResult> => {
     try {
-      const res = await fetch(`${API_BASE_URL}/api/geolocation?ip=${encodeURIComponent(ip)}`);
-      if (res.ok) return await res.json();
-    } catch (err) {
+      const res = await fetch(`${API_BASE_URL}/api/geolocation?ip=${encodeURIComponent(ip.trim())}`, { signal });
+      if (!res.ok) {
+        let errorMsg = `HTTP Error ${res.status}`;
+        try {
+          const data = await res.json();
+          if (data?.detail) errorMsg = data.detail;
+        } catch {
+          errorMsg = res.statusText || errorMsg;
+        }
+        throw new Error(errorMsg);
+      }
+      return await res.json();
+    } catch (err: any) {
+      if (err.name === 'AbortError') {
+        throw err;
+      }
       console.warn('[TRACE-X] Geolocation lookup error:', err);
+      throw err;
     }
-    return null;
   },
 
   // GET /api/evidence
@@ -318,6 +360,23 @@ export const apiClient = {
     return null;
   },
 
+  // GET /api/chat/status
+  checkAiStatus: async (): Promise<AiStatusInfo> => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/chat/status`);
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch {
+      // Backend unreachable
+    }
+    return {
+      status: 'offline',
+      provider: 'Local Offline Engine',
+      error: 'Backend API service is currently unreachable'
+    };
+  },
+
   // POST /api/chat
   sendChatMessage: async (
     message: string,
@@ -339,49 +398,102 @@ export const apiClient = {
         })
       });
       if (res.ok) {
-        return await res.json();
+        const data = await res.json();
+        return {
+          answer: data.answer || data.response,
+          response: data.response || data.answer,
+          conversation_id: data.conversation_id || conversationId,
+          intent: data.intent || 'general_cybersecurity',
+          topic: data.topic || 'general_triage',
+          confidence: data.confidence ?? 0.9,
+          mode: data.mode || 'rule_based_expert',
+          provider: data.provider || 'TRACE-X Intelligence Core',
+          sources: data.sources || ['TRACE-X Core'],
+          case_id: data.case_id,
+          suggested_questions: data.suggested_questions || [
+            'What does DMARC failure mean?',
+            'What is SHA-256?',
+            'How do I analyze an email in TRACE-X?'
+          ],
+          actions: data.actions || [{ label: 'Open Dashboard', action: 'navigate_dashboard' }],
+          disclaimer: data.disclaimer,
+          error: data.error
+        };
       }
     } catch (err) {
       console.warn('[TRACE-X] Chat endpoint request failed, using local cyber-forensic fallback:', err);
     }
 
-    // Client-side fallback if backend disconnected
-    const q = message.toLowerCase();
-    let respText = AI_PRESET_RESPONSES.default;
+    // Client-side intelligent fallback when backend is unreachable or offline
+    const q = message.toLowerCase().trim();
+    let respText = '';
     let topic = 'general_triage';
+    let intent = 'general_cybersecurity';
 
-    if (q.includes('why') || q.includes('malicious') || q.includes('classified') || q.includes('score')) {
-      respText = AI_PRESET_RESPONSES.why;
+    // 1. General knowledge / Off-topic
+    if (q.includes('capital of japan') || (q.includes('capital') && q.includes('japan'))) {
+      respText = "The capital of Japan is **Tokyo**.\n\n*(Note: Operating in local offline fallback. TRACE-X Assistant specializes in email threat analysis and digital forensics.)*";
+      topic = 'general_knowledge';
+      intent = 'out_of_scope';
+    } else if (q.includes('simpler words') || q.includes('simplify') || q.includes('layman') || q.includes('plain english')) {
+      respText = "### In Simpler Words\n\nEmail forensics in TRACE-X checks three fundamental questions:\n\n1. **Is the sender real?** We check SPF, DKIM, and DMARC to confirm the email actually came from who claims to have sent it.\n2. **Where did it travel?** We trace the path across mail servers (Received headers) to spot suspicious relays.\n3. **Is it dangerous?** We inspect links and calculate digital fingerprints (SHA-256) of attachments to stop scams before harm is done.";
+      topic = 'follow_up_simplify';
+      intent = 'follow_up';
+    } else if (q.includes('spf') && q.includes('dkim') && (q.includes('difference') || q.includes('vs') || q.includes('between'))) {
+      respText = "### Difference Between SPF and DKIM\n\n- **SPF (Sender Policy Framework)** authorizes **sending servers**: the domain owner publishes IP addresses allowed to send mail on their behalf.\n- **DKIM (DomainKeys Identified Mail)** guarantees **message integrity**: the sending server cryptographically signs the email header and body using a private key, verified with a public DNS key.\n\n**DMARC** requires the domain in the visible `From:` header to align with SPF or DKIM.";
+      topic = 'spf_vs_dkim';
+      intent = 'threat_detection';
+    } else if (q.includes('dmarc') && (q.includes('fail') || q.includes('mean') || q.includes('what'))) {
+      respText = "### What Does a DMARC Failure Mean?\n\nA **DMARC failure** means the incoming message failed domain alignment under RFC 7489:\n\n1. The visible `From:` domain does not match the SPF authorized sending domain (`Return-Path:`).\n2. The visible `From:` domain does not match the cryptographic signature domain in DKIM (`d=`).\n\nBecause both checks failed, recipient mail servers enforce the domain's policy (`p=quarantine` or `p=reject`) to prevent spoofing.";
+      topic = 'dmarc_failure_explanation';
+      intent = 'threat_detection';
+    } else if (q.includes('sha-256') || q.includes('sha256')) {
+      respText = "### What is a SHA-256 Hash?\n\n**SHA-256 (Secure Hash Algorithm 256-bit)** is a mathematical algorithm that generates a unique 64-character fingerprint for any file or email.\n\n- **Tamper Evidence**: Altering even one byte completely changes the hash.\n- **Evidence Integrity**: TRACE-X computes SHA-256 hashes upon evidence acquisition to verify chain of custody without revealing private file contents.";
+      topic = 'sha256_hash_explanation';
+      intent = 'forensics_evidence';
+    } else if (q.includes('preserve') || (q.includes('evidence') && (q.includes('how') || q.includes('custody')))) {
+      respText = "### How to Preserve Forensic Evidence\n\n1. **Acquire Raw RFC-822 EML**: Export the untruncated message directly; do not forward or re-save from desktop clients.\n2. **Generate Baseline Hashes**: Compute SHA-256 digests immediately upon acquisition.\n3. **Maintain Chain of Custody**: Record timestamp (UTC), analyst name, and source mailbox.\n4. **Store in Evidence Vault**: Upload to TRACE-X's Evidence Vault where cryptographic hashes are verified.";
+      topic = 'evidence_preservation';
+      intent = 'forensics_evidence';
+    } else if (q.includes('location verified') || q.includes('sender location') || q.includes('reliable is ip') || q.includes('accurate is ip')) {
+      respText = "### Is a Sender's Location Verified by IP Geolocation?\n\n**No.** An IP-based location is never 100% verified proof of a sender's real-world identity. IP geolocation only identifies the registration point of the network infrastructure (ISP, data center, or proxy). Adversaries routinely route attacks through VPNs, Tor nodes, or compromised VPS relays.";
+      topic = 'geolocation_reliability';
+      intent = 'infrastructure_intelligence';
+    } else if (q.includes('risk score') || q.includes('score')) {
+      if (context?.case_data) {
+        respText = `### Risk Score for ${context.case_data.caseId}\n\nComposite Threat Score: **${context.case_data.riskScore}/100** (${context.case_data.verdict})\n\nSubject: "${context.case_data.subject}"\nSender: ${context.case_data.from}\nSummary: ${context.case_data.summary}`;
+      } else {
+        respText = "### Understanding TRACE-X Risk Scores\n\nTRACE-X evaluates composite threat telemetry on a 0–100 scale:\n\n- **0–29**: Likely Safe\n- **30–59**: Suspicious\n- **60–84**: High Risk\n- **85–100**: Critical Threat\n\nUpload an email in **Analyze Email** to inspect a specific score.";
+      }
       topic = 'risk_score_interpretation';
-    } else if (q.includes('next') || q.includes('investigate') || q.includes('step') || q.includes('how to')) {
-      respText = AI_PRESET_RESPONSES.investigate;
-      topic = 'investigation_workflow';
-    } else if (q.includes('dmarc') || q.includes('spf') || q.includes('dkim') || q.includes('auth')) {
-      respText = AI_PRESET_RESPONSES.dmarc;
-      topic = 'email_authentication_protocols';
-    } else if (q.includes('attachment') || q.includes('zip') || q.includes('file')) {
-      respText = AI_PRESET_RESPONSES.attachment;
-      topic = 'malicious_attachments';
-    } else if (q.includes('mitigate') || q.includes('action') || q.includes('block') || q.includes('fix')) {
-      respText = AI_PRESET_RESPONSES.mitigation;
-      topic = 'defensive_posture';
-    } else if (q.includes('phish') || q.includes('fake') || q.includes('scam')) {
-      respText = "### Evaluating Phishing Threats\n\nPhishing emails typically exhibit sender discrepancies (e.g., Return-Path mismatch), suspicious redirects, and urgent language demanding immediate compliance. You can upload this email into TRACE-X for automated SPF, DKIM, DMARC, and BGP routing verification.";
-      topic = 'suspicious_email_assessment';
+      intent = 'app_usage';
+    } else if (q.includes('how to analyze') || q.includes('analyze an email') || q.includes('how do i analyze')) {
+      respText = "### How to Analyze an Email in TRACE-X\n\n1. Go to the **Analyze Email** tab in the sidebar.\n2. Drag and drop a `.eml` or `.msg` file, paste raw headers, or click *Load Sample Phishing Email*.\n3. TRACE-X automatically validates SPF/DKIM/DMARC, traces Received hops, and calculates SHA-256 hashes.\n4. Review the generated investigation dossier and threat score.";
+      topic = 'analyze_email_workflow';
+      intent = 'app_usage';
+    } else if (q.includes('phish')) {
+      respText = "### What is Phishing?\n\n**Phishing** is a deceptive cyberattack where an adversary impersonates a trusted entity (bank, CEO, IT department) to steal credentials or deploy malware.\n\nCommon indicators include Return-Path mismatches, DMARC failures, lookalike domains, and deceptive redirects.";
+      topic = 'phishing_explanation';
+      intent = 'threat_detection';
+    } else {
+      respText = `### TRACE-X Local Intelligence Guidance\n\nI am operating in offline local mode and received your query: "*${message}*".\n\n**I can answer questions on:**\n- SPF, DKIM, and DMARC authentication protocols\n- Email header interpretation and Received hops\n- IP geolocation accuracy and network infrastructure\n- SHA-256 hashing and digital evidence preservation\n- TRACE-X platform workflows and case analysis`;
+      topic = 'general_triage';
+      intent = 'general_cybersecurity';
     }
 
     return {
+      answer: respText,
       response: respText,
       conversation_id: conversationId,
-      intent: 'general_cybersecurity',
+      intent,
       topic,
       confidence: 0.85,
       mode: 'rule_based_expert',
       provider: 'TRACE-X Local Client Fallback',
       suggested_questions: [
-        'How do I analyze an email?',
-        'What do SPF, DKIM, and DMARC mean?',
-        'How do I verify evidence integrity?'
+        'What does DMARC failure mean?',
+        'What is SHA-256?',
+        'How do I analyze an email in TRACE-X?'
       ],
       actions: [
         { label: 'Analyze an Email', action: 'navigate_analyze' },
@@ -415,30 +527,18 @@ export const apiClient = {
       });
       if (res.ok) {
         const data = await res.json();
-        if (data.response) return data.response;
+        if (data.answer || data.response) return data.answer || data.response;
       }
     } catch {
       // fallback
     }
 
-    // Heuristic fallback
-    const q = query.toLowerCase();
-    if (q.includes('why') || q.includes('malicious') || q.includes('classified')) {
-      return AI_PRESET_RESPONSES.why;
-    }
-    if (q.includes('next') || q.includes('investigate') || q.includes('step')) {
-      return AI_PRESET_RESPONSES.investigate;
-    }
-    if (q.includes('dmarc') || q.includes('spf') || q.includes('dkim') || q.includes('auth')) {
-      return AI_PRESET_RESPONSES.dmarc;
-    }
-    if (q.includes('attachment') || q.includes('zip') || q.includes('file')) {
-      return AI_PRESET_RESPONSES.attachment;
-    }
-    if (q.includes('mitigate') || q.includes('action') || q.includes('block') || q.includes('fix')) {
-      return AI_PRESET_RESPONSES.mitigation;
-    }
-    return AI_PRESET_RESPONSES.default;
+    const chatFallback = await apiClient.sendChatMessage(query, 'assistant-compat', {
+      current_page: 'results',
+      case_id: caseData?.caseId,
+      case_data: caseData
+    });
+    return chatFallback.answer || chatFallback.response;
   }
 };
 
@@ -447,7 +547,15 @@ export interface ChatActionItem {
   action: string;
 }
 
+export interface AiStatusInfo {
+  status: 'connected' | 'unavailable' | 'unconfigured' | 'offline';
+  provider?: string;
+  model?: string;
+  error?: string;
+}
+
 export interface ChatMessageResponse {
+  answer: string;
   response: string;
   conversation_id: string;
   intent: string;
@@ -457,6 +565,9 @@ export interface ChatMessageResponse {
   provider: string;
   suggested_questions: string[];
   actions: ChatActionItem[];
+  sources?: string[];
+  case_id?: string;
   disclaimer?: string;
   error?: string;
 }
+

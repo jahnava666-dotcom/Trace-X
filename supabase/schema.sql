@@ -1,3 +1,4 @@
+
 -- ==============================================================================
 -- TRACE-X FORENSIC PLATFORM - SUPABASE SCHEMA & SECURITY MIGRATION
 -- AI-Powered Email Threat Detection, Geolocation & Digital Forensics

@@ -32,7 +32,8 @@ class InfrastructureHop(BaseModel):
     status: str  # 'clean' | 'suspicious' | 'malicious'
     timestamp: str
     latency: str
-    coordinates: Tuple[float, float]
+    coordinates: Optional[Tuple[float, float]] = None
+    confidence: Optional[int] = None
 
 class PrimaryInfrastructure(BaseModel):
     ip: str
@@ -43,7 +44,8 @@ class PrimaryInfrastructure(BaseModel):
     isp: str
     hosting: str
     reverseDns: str
-    coordinates: Tuple[float, float]
+    coordinates: Optional[Tuple[float, float]] = None
+    confidence: Optional[int] = None
 
 class ForensicTimelineEvent(BaseModel):
     id: str
@@ -82,6 +84,90 @@ class RecommendedAction(BaseModel):
     priority: str  # 'Critical' | 'High' | 'Medium' | 'Low'
     completed: Optional[bool] = False
 
+class GeoProvenance(BaseModel):
+    provenance_type: str = "curated_database"  # "live_provider" | "curated_database" | "cache" | "mock_test" | "non_routable_rfc"
+    provider_name: str = "TRACE-X Curated Threat Intelligence"
+    lookup_timestamp: str
+    is_live: bool = False
+    is_curated: bool = True
+    is_cached: bool = False
+    accuracy_nature: str = "Autonomous System (ASN) edge routing; not GPS"
+
+class ExtractedIpCandidate(BaseModel):
+    id: str
+    ip: str
+    ip_version: str  # "IPv4" | "IPv6"
+    source_header: str  # "Received", "X-Originating-IP", "Authentication-Results", etc.
+    original_header_value: str
+    header_position: int
+    mail_server_from: Optional[str] = None
+    mail_server_by: Optional[str] = None
+    timestamp: Optional[str] = None
+    protocol: Optional[str] = None
+    classification: str
+    is_public: bool
+    is_private: bool
+    is_origin_candidate: bool
+    role: str  # "origin_candidate" | "intermediate_relay" | "perimeter_gateway" | "client_private_nat" | "untrusted_source"
+    trust_status: str = "untrusted_pre_ingress"  # "trusted_recipient_mx" | "authenticated_ingress_boundary" | "untrusted_external_relay" | "untrusted_pre_ingress" | "suspicious_inconsistent" | "non_routable_internal"
+    confidence_level: str = "Informational"  # "High" | "Moderate" | "Low" | "Informational"
+    supporting_evidence: List[str] = []
+    contradicting_evidence: List[str] = []
+    selection_status: str = "evaluated_relay"  # "selected_origin" | "evaluated_relay" | "rejected_untrusted" | "rejected_non_routable" | "withheld_privacy"
+    selection_reason: Optional[str] = None
+    geolocation: Optional[Dict[str, Any]] = None
+    geo_provenance: Optional[GeoProvenance] = None
+    notes: Optional[str] = None
+
+class OriginIpAssessment(BaseModel):
+    origin_ip: Optional[str] = None
+    is_identified: bool
+    confidence: int  # 0 to 100 numeric score
+    confidence_level: str = "Informational"  # "High" | "Moderate" | "Low" | "Informational"
+    candidate_type: str  # "Client Origin (X-Originating-IP)" | "First Public Relay (MTA Ingress)" | "Hidden (Enterprise Webmail)" | "Unresolved"
+    explanation: str
+    evidence_source: str
+    limitations: List[str] = []
+    supporting_evidence: List[str] = []
+    contradicting_evidence: List[str] = []
+    privacy_detection: Optional[Dict[str, Any]] = None
+    trust_boundary: Optional[Dict[str, Any]] = None
+    geolocation: Optional[Dict[str, Any]] = None
+    provenance: Optional[GeoProvenance] = None
+
+class OriginIntelligenceReport(BaseModel):
+    generated_at: str
+    sender_identity: Dict[str, Any]
+    origin_ip_candidate: Optional[str] = None
+    confidence_level: str = "Informational"
+    assessment_summary: str
+    mail_infrastructure_chain: List[Dict[str, Any]] = []
+    sender_privacy: Dict[str, Any] = {}
+    trust_boundary_analysis: Dict[str, Any] = {}
+    geographical_assessment: Dict[str, Any] = {}
+    isp_and_asn_info: Dict[str, Any] = {}
+    auth_findings: Dict[str, Any] = {}
+    evidence_supporting: List[str] = []
+    limitations_and_uncertainties: List[str] = []
+
+class EmailIpExtractionResponse(BaseModel):
+    sender_email: Optional[str] = None
+    subject: Optional[str] = None
+    date: Optional[str] = None
+    message_id: Optional[str] = None
+    total_headers_inspected: int
+    total_candidates_found: int
+    public_candidates_count: int
+    private_candidates_count: int
+    origin_assessment: OriginIpAssessment
+    candidates: List[ExtractedIpCandidate] = []
+    intermediate_hops: List[Dict[str, Any]] = []
+    trust_boundary: Optional[Dict[str, Any]] = None
+    sender_privacy: Optional[Dict[str, Any]] = None
+    intelligence_report: Optional[OriginIntelligenceReport] = None
+    warnings: List[str] = []
+    forensic_disclaimer: str
+
 class GeoMetadata(BaseModel):
     provider: Optional[str] = "TRACE-X Telemetry Engine"
     lookupTimestamp: Optional[str] = None
@@ -115,6 +201,7 @@ class EmailInvestigationCase(BaseModel):
     rawHeaders: Optional[str] = ""
     isSimulatedDemo: Optional[bool] = False
     geoMetadata: Optional[GeoMetadata] = None
+    extractedIps: Optional[EmailIpExtractionResponse] = None
 
     class Config:
         populate_by_name = True

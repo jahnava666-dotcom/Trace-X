@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from ...db.session import get_db
 from ...core.config import settings
 from ...core.security import validate_file_payload
-from ...services.email_parser import parse_and_analyze_email
+from ...services.email_parser import parse_and_analyze_email, extract_and_geolocate_email_ips
 from ...services.evidence_service import store_evidence_file
 from ...models.case import CaseModel
 from ...models.audit import AuditLogModel
@@ -147,3 +147,37 @@ async def analyze_email_endpoint(
     db.commit()
 
     return case_dict
+
+@router.post("/extract-email-ips")
+async def extract_email_ips_endpoint(
+    file: Optional[UploadFile] = File(None),
+    rawText: Optional[str] = Form(None)
+):
+    """
+    Dedicated Email-to-IP extraction and origin assessment endpoint.
+    Extracts IP candidates from Received, X-Originating-IP, and Authentication headers.
+    Classifies all addresses (public, private, loopback, reserved, documentation),
+    performs origin assessment with forensic explanations, and passes only public candidates to GeoIP.
+    """
+    file_bytes: bytes = b""
+    if file:
+        file_bytes = await file.read()
+        valid, msg = validate_file_payload(file.filename or "email.eml", file_bytes, settings.MAX_UPLOAD_SIZE_BYTES)
+        if not valid:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg)
+    elif rawText:
+        file_bytes = rawText.encode("utf-8", errors="ignore")
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Provide either an email file (.eml, .txt) or pasted raw RFC-822 headers."
+        )
+
+    try:
+        extraction_res = await extract_and_geolocate_email_ips(content=file_bytes, raw_text=rawText)
+        return extraction_res
+    except Exception as err:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Email IP extraction error: {str(err)}"
+        )

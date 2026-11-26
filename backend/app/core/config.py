@@ -1,9 +1,13 @@
 import os
 from pathlib import Path
-from typing import List
+from typing import List, Optional
+from dotenv import load_dotenv
 
 # Base directory of the backend
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
+
+# Load environment variables from backend/.env only
+load_dotenv(dotenv_path=BASE_DIR / ".env", override=True)
 
 class Settings:
     PROJECT_NAME: str = "TRACE-X AI Forensic Intelligence Platform"
@@ -43,18 +47,50 @@ class Settings:
     IPINFO_TOKEN: str = os.getenv("IPINFO_TOKEN", "")
     
     # Modular AI Chatbot Provider Integration
-    # Supports OpenAI, Gemini, Anthropic, Ollama, and Groq via server-side env vars
+    # Supports Gemini, OpenAI, Groq, Anthropic, and Ollama via server-side env vars
+    AI_PROVIDER_OVERRIDE: str = os.getenv("AI_PROVIDER", "").lower()  # e.g. "gemini", "openai", "groq"
+    AI_TIMEOUT_SECONDS: float = float(os.getenv("AI_TIMEOUT_SECONDS", "20.0"))
+
+    # Gemini (Google GenAI Python SDK - gemini-3.8-flash with automatic high-speed fallback)
+    GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
+    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+    GEMINI_FALLBACK_MODEL: str = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite")
+
+    # OpenAI
     OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "")
     OPENAI_MODEL: str = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
-    GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
-    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-1.5-flash")
+
+    # Groq
+    GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "")
+    GROQ_MODEL: str = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+
+    # Anthropic Claude
     ANTHROPIC_API_KEY: str = os.getenv("ANTHROPIC_API_KEY", "")
+    ANTHROPIC_MODEL: str = os.getenv("ANTHROPIC_MODEL", "claude-3-5-sonnet-20241022")
+
+    # Ollama local instance
     OLLAMA_BASE_URL: str = os.getenv("OLLAMA_BASE_URL", "")
     OLLAMA_MODEL: str = os.getenv("OLLAMA_MODEL", "llama3")
-    GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "")
+
+    def get_active_provider_name(self) -> Optional[str]:
+        """Return the identifier of the primary configured AI provider, or None."""
+        if self.AI_PROVIDER_OVERRIDE:
+            return self.AI_PROVIDER_OVERRIDE
+        if self.GEMINI_API_KEY:
+            return "gemini"
+        if self.OPENAI_API_KEY:
+            return "openai"
+        if self.GROQ_API_KEY:
+            return "groq"
+        if self.ANTHROPIC_API_KEY:
+            return "anthropic"
+        if self.OLLAMA_BASE_URL:
+            return "ollama"
+        return None
 
 settings = Settings()
 
 # Ensure directories exist
 settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
 settings.EVIDENCE_VAULT_DIR.mkdir(parents=True, exist_ok=True)
+

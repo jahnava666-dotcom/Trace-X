@@ -34,7 +34,68 @@ export interface InfrastructureHop {
   status: 'clean' | 'suspicious' | 'malicious';
   timestamp: string;
   latency: string;
-  coordinates: [number, number]; // [lat, lng]
+  coordinates?: [number, number] | null; // [lat, lng]
+  confidence?: number;
+  isPrivate?: boolean;
+  city?: string;
+}
+
+export interface GeoProvenance {
+  provenance_type: 'live_provider' | 'curated_database' | 'cache' | 'mock_test' | 'non_routable_rfc' | 'unresolved_offline';
+  provider_name: string;
+  lookup_timestamp: string;
+  is_live: boolean;
+  is_curated: boolean;
+  is_cached: boolean;
+  accuracy_nature: string;
+}
+
+export interface IpGeolocationResult {
+  ip: string;
+  requested_ip?: string;
+  resolved_ip?: string;
+  country: string;
+  country_code?: string;
+  region: string;
+  city: string;
+  asn?: string;
+  isp?: string;
+  hostingType?: string;
+  coordinates: [number, number] | null;
+  status?: 'clean' | 'suspicious' | 'malicious' | 'unresolved' | string;
+  confidence?: number;
+  isPrivate?: boolean;
+  isSimulated?: boolean;
+  disclaimer?: string;
+  note?: string;
+  provider?: string;
+  lookupTimestamp?: string;
+  provenance?: GeoProvenance;
+  has_provider_disagreement?: boolean;
+  disagreement_details?: {
+    country_mismatch?: boolean;
+    location_mismatch?: boolean;
+    distance_km?: number;
+    primary_result?: {
+      provider: string;
+      country: string;
+      country_code?: string;
+      city: string;
+      coordinates?: [number, number] | null;
+      isp?: string;
+      asn?: string;
+    };
+    secondary_result?: {
+      provider: string;
+      country: string;
+      country_code?: string;
+      city: string;
+      coordinates?: [number, number] | null;
+      isp?: string;
+      asn?: string;
+    };
+    explanation?: string;
+  } | null;
 }
 
 export interface ForensicTimelineEvent {
@@ -70,6 +131,170 @@ export interface IOCCollection {
   }[];
 }
 
+export interface ExtractedIpCandidate {
+  id: string;
+  ip: string;
+  ip_version: 'IPv4' | 'IPv6';
+  source_header: string;
+  original_header_value: string;
+  header_position: number;
+  mail_server_from?: string | null;
+  mail_server_by?: string | null;
+  timestamp?: string | null;
+  protocol?: string | null;
+  classification: string;
+  is_public: boolean;
+  is_private: boolean;
+  is_origin_candidate: boolean;
+  role: 'origin_candidate' | 'intermediate_relay' | 'perimeter_gateway' | 'client_private_nat' | 'client_origin_header' | string;
+  trust_status?: 'trusted_recipient_mx' | 'authenticated_ingress_boundary' | 'untrusted_external_relay' | 'untrusted_pre_ingress' | 'suspicious_inconsistent' | 'non_routable_internal';
+  confidence_level?: 'High' | 'Moderate' | 'Low' | 'Informational';
+  supporting_evidence?: string[];
+  contradicting_evidence?: string[];
+  selection_status?: 'selected_origin' | 'evaluated_relay' | 'rejected_untrusted' | 'rejected_non_routable' | 'withheld_privacy';
+  selection_reason?: string;
+  geolocation?: IpGeolocationResult | null;
+  geo_provenance?: GeoProvenance;
+  notes?: string | null;
+}
+
+export interface OriginIpAssessment {
+  origin_ip?: string | null;
+  is_identified: boolean;
+  confidence: number;
+  confidence_level?: 'High' | 'Moderate' | 'Low' | 'Informational';
+  candidate_type: string;
+  explanation: string;
+  evidence_source: string;
+  limitations: string[];
+  supporting_evidence?: string[];
+  contradicting_evidence?: string[];
+  privacy_detection?: {
+    is_hidden: boolean;
+    provider?: string | null;
+    privacy_mechanism?: string;
+    sender_client_ip?: string | null;
+    public_egress_ip?: string | null;
+    intermediate_relays?: string[];
+    destination_mx_ip?: string | null;
+    explanation: string;
+  };
+  trust_boundary?: {
+    has_boundary: boolean;
+    boundary_hop_number: number;
+    boundary_ingress_ip: string | null;
+    trusted_recipient_server: string;
+    connecting_peer_hostname: string;
+    total_hops: number;
+    untrusted_pre_ingress_count: number;
+    inconsistencies: string[];
+    boundary_explanation: string;
+  };
+  geolocation?: IpGeolocationResult | null;
+  provenance?: GeoProvenance;
+}
+
+export interface OriginIntelligenceReport {
+  generated_at: string;
+  sender_identity: {
+    from_address: string;
+    display_name: string;
+    domain: string;
+    reply_to: string;
+    return_path: string;
+    is_reply_to_aligned: boolean;
+  };
+  origin_ip_candidate: string | null;
+  confidence_level: 'High' | 'Moderate' | 'Low' | 'Informational';
+  assessment_summary: string;
+  mail_infrastructure_chain: {
+    step: string;
+    role: string;
+    ip: string;
+    hostname_from: string;
+    hostname_by: string;
+    location: string;
+    asn: string;
+    is_public: boolean;
+  }[];
+  sender_privacy: {
+    is_hidden: boolean;
+    provider?: string | null;
+    privacy_mechanism?: string;
+    sender_client_ip?: string | null;
+    public_egress_ip?: string | null;
+    intermediate_relays?: string[];
+    destination_mx_ip?: string | null;
+    explanation: string;
+  };
+  trust_boundary_analysis: {
+    has_boundary: boolean;
+    boundary_hop_number: number;
+    boundary_ingress_ip: string | null;
+    trusted_recipient_server: string;
+    connecting_peer_hostname: string;
+    total_hops: number;
+    untrusted_pre_ingress_count: number;
+    inconsistencies: string[];
+    boundary_explanation: string;
+  };
+  geographical_assessment: {
+    city: string;
+    region: string;
+    country: string;
+    coordinates?: [number, number] | null;
+    network_presence: string;
+    accuracy_disclaimer: string;
+  };
+  isp_and_asn_info: {
+    asn: string;
+    isp: string;
+    hosting_type: string;
+    reverse_dns: string;
+  };
+  auth_findings: {
+    spf?: EmailAuthResult;
+    dkim?: EmailAuthResult;
+    dmarc?: EmailAuthResult;
+  };
+  evidence_supporting: string[];
+  limitations_and_uncertainties: string[];
+}
+
+export interface IntermediateHopDetail {
+  hop_number: number;
+  ip: string;
+  mail_server_from?: string | null;
+  mail_server_by?: string | null;
+  timestamp?: string | null;
+  city?: string;
+  country?: string;
+  coordinates?: [number, number] | null;
+  asn?: string;
+  isp?: string;
+  is_public: boolean;
+  role: string;
+}
+
+export interface EmailIpExtractionResponse {
+  sender_email?: string | null;
+  subject?: string | null;
+  date?: string | null;
+  message_id?: string | null;
+  total_headers_inspected: number;
+  total_candidates_found: number;
+  public_candidates_count: number;
+  private_candidates_count: number;
+  origin_assessment: OriginIpAssessment;
+  candidates: ExtractedIpCandidate[];
+  intermediate_hops: IntermediateHopDetail[];
+  trust_boundary?: OriginIpAssessment['trust_boundary'];
+  sender_privacy?: OriginIpAssessment['privacy_detection'];
+  intelligence_report?: OriginIntelligenceReport;
+  warnings: string[];
+  forensic_disclaimer: string;
+}
+
 export interface EmailInvestigationCase {
   caseId: string;
   email: string;
@@ -101,7 +326,8 @@ export interface EmailInvestigationCase {
     isp: string;
     hosting: string;
     reverseDns: string;
-    coordinates: [number, number];
+    coordinates?: [number, number] | null;
+    confidence?: number;
   };
   timeline: ForensicTimelineEvent[];
   threatIntel: ThreatIntelligenceIndicator[];
@@ -120,6 +346,7 @@ export interface EmailInvestigationCase {
     confidence?: number;
     isSimulated?: boolean;
   };
+  extractedIps?: EmailIpExtractionResponse;
 }
 
 export interface AssistantMessage {

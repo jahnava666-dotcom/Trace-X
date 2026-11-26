@@ -1,53 +1,106 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { EmailInvestigationCase, AssistantMessage } from '../../types/forensics';
 import { apiClient } from '../../api/client';
-import { Bot, Send, User, Sparkles, CornerDownLeft, ShieldCheck, Terminal } from 'lucide-react';
+import { Bot, Send, User, Sparkles } from 'lucide-react';
 
 interface AiAssistantPanelProps {
   caseData: EmailInvestigationCase;
 }
 
 export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({ caseData }) => {
-  const [messages, setMessages] = useState<AssistantMessage[]>([
-    {
-      id: 'm-1',
-      sender: 'investigator',
-      text: 'Why was this email classified as malicious?',
-      timestamp: '10:33 AM'
-    },
-    {
-      id: 'm-2',
-      sender: 'ai',
-      text: 'The email shows a DMARC alignment failure, a visually similar sender domain, a suspicious URL redirect and suspicious infrastructure indicators.',
-      timestamp: '10:33 AM'
-    },
-    {
-      id: 'm-3',
-      sender: 'investigator',
-      text: 'What should I investigate next?',
-      timestamp: '10:34 AM'
-    },
-    {
-      id: 'm-4',
-      sender: 'ai',
-      text: 'Investigate the destination domain, search recent email logs for the URL, check the extracted IP against security logs, and compare the sender with known legitimate communications.',
-      timestamp: '10:34 AM'
+  // Generate initial messages tailored to the specific active case
+  const getInitialMessages = (c: EmailInvestigationCase): AssistantMessage[] => {
+    if (c.verdict === 'Critical Threat') {
+      return [
+        {
+          id: 'init-1',
+          sender: 'investigator',
+          text: `Why was ${c.caseId} classified as a Critical Threat?`,
+          timestamp: 'Just now'
+        },
+        {
+          id: 'init-2',
+          sender: 'ai',
+          text: `Investigation ${c.caseId} received a Threat Score of **${c.riskScore}/100** (${c.verdict}).\n\nKey Findings:\n- Authentication: ${c.auth?.dmarc?.label || 'DMARC: FAIL'}\n- Sender: ${c.from}\n- Telemetry: ${c.summary}`,
+          timestamp: 'Just now'
+        }
+      ];
+    } else if (c.verdict === 'Likely Safe') {
+      return [
+        {
+          id: 'init-1',
+          sender: 'investigator',
+          text: `What is the risk evaluation for ${c.caseId}?`,
+          timestamp: 'Just now'
+        },
+        {
+          id: 'init-2',
+          sender: 'ai',
+          text: `Investigation ${c.caseId} evaluated as **Likely Safe (${c.riskScore}/100)**. Sender authentication aligned with SPF, DKIM, and DMARC policies, and no malicious URLs or payloads were detected.`,
+          timestamp: 'Just now'
+        }
+      ];
     }
-  ]);
+    return [
+      {
+        id: 'init-1',
+        sender: 'investigator',
+        text: `What is the status of investigation ${c.caseId}?`,
+        timestamp: 'Just now'
+      },
+      {
+        id: 'init-2',
+        sender: 'ai',
+        text: `Investigation ${c.caseId} is evaluated as **${c.verdict} (${c.riskScore}/100)**.\n\nSummary: ${c.summary}`,
+        timestamp: 'Just now'
+      }
+    ];
+  };
 
+  const [messages, setMessages] = useState<AssistantMessage[]>(() => getInitialMessages(caseData));
   const [inputQuery, setInputQuery] = useState('');
   const [isTyping, setIsTyping] = useState(false);
+  const [aiStatus, setAiStatus] = useState<'connecting' | 'connected' | 'fallback' | 'unavailable' | 'offline'>('connecting');
   const chatBottomRef = useRef<HTMLDivElement>(null);
 
+  // Re-initialize thread when active case switches
+  useEffect(() => {
+    setMessages(getInitialMessages(caseData));
+  }, [caseData.caseId]);
+
+  // Check real AI provider status
+  const checkStatus = useCallback(async () => {
+    try {
+      const res = await apiClient.checkAiStatus();
+      if (res.status === 'connected') {
+        setAiStatus('connected');
+      } else if (res.status === 'unconfigured') {
+        setAiStatus('fallback');
+      } else if (res.status === 'unavailable') {
+        setAiStatus('unavailable');
+      } else {
+        setAiStatus('offline');
+      }
+    } catch {
+      setAiStatus('offline');
+    }
+  }, []);
+
+  useEffect(() => {
+    checkStatus();
+  }, [checkStatus]);
+
   const promptSuggestions = [
+    'Explain this risk score',
     'Explain DMARC failure',
+    'Explain in simpler words',
     'Is the attachment dangerous?',
-    'What is the recommended mitigation?'
+    'What should I investigate next?'
   ];
 
   const handleSendMessage = async (queryText?: string) => {
-    const textToSend = queryText || inputQuery;
-    if (!textToSend.trim() || isTyping) return;
+    const textToSend = (queryText || inputQuery).trim();
+    if (!textToSend || isTyping) return;
 
     const userMsg: AssistantMessage = {
       id: `usr-${Date.now()}`,
@@ -66,15 +119,29 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({ caseData }) 
         case_id: caseData.caseId,
         case_data: caseData
       });
+
+      if (chatRes.mode === 'ai_llm') {
+        setAiStatus('connected');
+      } else if (chatRes.mode === 'rule_based_expert') {
+        if (aiStatus !== 'connected') setAiStatus('fallback');
+      }
+
       const aiMsg: AssistantMessage = {
         id: `ai-${Date.now()}`,
         sender: 'ai',
-        text: chatRes.response,
+        text: chatRes.answer || chatRes.response,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       };
       setMessages((prev) => [...prev, aiMsg]);
-    } catch (err) {
-      console.error(err);
+    } catch {
+      setAiStatus('unavailable');
+      const errMsg: AssistantMessage = {
+        id: `ai-err-${Date.now()}`,
+        sender: 'ai',
+        text: 'Error communicating with TRACE-X intelligence service. Please try again.',
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      };
+      setMessages((prev) => [...prev, errMsg]);
     } finally {
       setIsTyping(false);
     }
@@ -94,9 +161,33 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({ caseData }) 
           <div>
             <div className="flex items-center gap-2">
               <h2 className="text-base font-bold text-slate-900">TRACE-X Assistant</h2>
-              <span className="bg-emerald-100 text-emerald-800 text-[10px] font-bold px-2 py-0.5 rounded-full">
-                Context Active ({caseData.caseId})
+              <span className="bg-blue-100 text-blue-800 text-[10px] font-mono font-bold px-2 py-0.5 rounded-full">
+                Context: {caseData.caseId}
               </span>
+              {aiStatus === 'connected' && (
+                <span className="bg-emerald-100 text-emerald-800 text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                  AI Connected
+                </span>
+              )}
+              {aiStatus === 'fallback' && (
+                <span className="bg-amber-100 text-amber-800 text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1">
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                  Local Fallback
+                </span>
+              )}
+              {aiStatus === 'unavailable' && (
+                <span className="bg-rose-100 text-rose-800 text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1">
+                  <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
+                  AI Unavailable
+                </span>
+              )}
+              {aiStatus === 'offline' && (
+                <span className="bg-slate-100 text-slate-800 text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1">
+                  <span className="h-1.5 w-1.5 rounded-full bg-slate-500" />
+                  Offline Mode
+                </span>
+              )}
             </div>
             <p className="text-xs text-slate-500">
               Forensic copilot trained on email headers, RFC standards, and cyber threat intelligence.
@@ -181,7 +272,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({ caseData }) 
             type="text"
             value={inputQuery}
             onChange={(e) => setInputQuery(e.target.value)}
-            placeholder="Ask about this investigation..."
+            placeholder={`Ask about ${caseData.caseId} (e.g. Explain risk score, DMARC status...)`}
             className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-900 placeholder-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100 transition-all"
           />
         </div>

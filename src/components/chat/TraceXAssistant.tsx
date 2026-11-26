@@ -1,6 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
-  MessageSquare,
   X,
   Send,
   Sparkles,
@@ -14,13 +13,7 @@ import {
   Minimize2,
   ChevronRight,
   Shield,
-  ShieldAlert,
   ArrowRight,
-  ExternalLink,
-  Cpu,
-  HelpCircle,
-  FileSearch,
-  Lock,
   Compass
 } from 'lucide-react';
 import { apiClient, ChatMessageResponse, ChatActionItem } from '../../api/client';
@@ -83,9 +76,43 @@ export const TraceXAssistant: React.FC<TraceXAssistantProps> = ({
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [sessionId] = useState(() => `sess-${Date.now()}-${Math.floor(Math.random() * 1000)}`);
+  const [aiStatus, setAiStatus] = useState<'connecting' | 'connected' | 'fallback' | 'unavailable' | 'offline'>('connecting');
+  const [providerName, setProviderName] = useState<string>('TRACE-X Engine');
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const refreshAiStatus = useCallback(async () => {
+    try {
+      const res = await apiClient.checkAiStatus();
+      if (res.status === 'connected') {
+        setAiStatus('connected');
+        if (res.provider) setProviderName(res.provider);
+      } else if (res.status === 'unconfigured') {
+        setAiStatus('fallback');
+        setProviderName('Local Cyber-Forensic Knowledge Base');
+      } else if (res.status === 'unavailable') {
+        setAiStatus('unavailable');
+        setProviderName(res.provider || 'AI Provider Unavailable');
+      } else {
+        setAiStatus('offline');
+        setProviderName('Client Fallback Engine');
+      }
+    } catch {
+      setAiStatus('offline');
+      setProviderName('Client Fallback Engine');
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshAiStatus();
+  }, [refreshAiStatus]);
+
+  useEffect(() => {
+    if (isOpen) {
+      refreshAiStatus();
+    }
+  }, [isOpen, refreshAiStatus]);
 
   const scrollToBottom = useCallback(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -173,10 +200,22 @@ export const TraceXAssistant: React.FC<TraceXAssistantProps> = ({
         }
       );
 
+      // Dynamically update status based on verified response mode
+      if (response.mode === 'ai_llm') {
+        setAiStatus('connected');
+        if (response.provider) setProviderName(response.provider);
+      } else if (response.mode === 'rule_based_expert') {
+        if (aiStatus !== 'connected') {
+          setAiStatus('fallback');
+        }
+      } else if (response.mode === 'fallback_error') {
+        setAiStatus('unavailable');
+      }
+
       const assistantMessage: ChatMessage = {
         id: `asst-${Date.now()}`,
         sender: 'assistant',
-        text: response.response,
+        text: response.answer || response.response,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         mode: response.mode,
         intent: response.intent,
@@ -190,6 +229,7 @@ export const TraceXAssistant: React.FC<TraceXAssistantProps> = ({
 
       setMessages((prev) => [...prev, assistantMessage]);
     } catch {
+      setAiStatus('unavailable');
       const errorMsg: ChatMessage = {
         id: `err-${Date.now()}`,
         sender: 'assistant',
@@ -235,9 +275,29 @@ export const TraceXAssistant: React.FC<TraceXAssistantProps> = ({
         <div className="fixed bottom-6 right-6 z-40 flex items-center gap-3">
           {/* Subtle CTA badge visible on larger screens */}
           <div className="hidden sm:flex items-center gap-2 rounded-full border border-blue-200/90 bg-white/95 px-3.5 py-1.5 shadow-lg shadow-blue-500/10 backdrop-blur-md">
-            <span className="flex h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+            <span
+              className={`flex h-2 w-2 rounded-full ${
+                aiStatus === 'connected'
+                  ? 'bg-emerald-500 animate-pulse'
+                  : aiStatus === 'fallback'
+                  ? 'bg-amber-500'
+                  : aiStatus === 'unavailable'
+                  ? 'bg-rose-500'
+                  : 'bg-slate-400'
+              }`}
+            />
             <span className="text-xs font-semibold text-slate-700">TRACE-X Assistant</span>
-            <span className="rounded bg-blue-100 px-1.5 py-0.2 text-[10px] font-bold text-blue-700">Copilot</span>
+            <span
+              className={`rounded px-1.5 py-0.2 text-[10px] font-bold ${
+                aiStatus === 'connected'
+                  ? 'bg-purple-100 text-purple-700'
+                  : aiStatus === 'fallback'
+                  ? 'bg-amber-100 text-amber-700'
+                  : 'bg-slate-100 text-slate-700'
+              }`}
+            >
+              {aiStatus === 'connected' ? 'AI Online' : aiStatus === 'fallback' ? 'Local Fallback' : 'Copilot'}
+            </span>
           </div>
 
           <button
@@ -248,8 +308,26 @@ export const TraceXAssistant: React.FC<TraceXAssistantProps> = ({
             <div className="absolute inset-0 rounded-2xl bg-white/20 opacity-0 group-hover:opacity-100 transition-opacity" />
             <Bot className="h-6 w-6 transition-transform group-hover:scale-110" />
             <span className="absolute -top-1 -right-1 flex h-4 w-4">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-              <span className="relative inline-flex h-4 w-4 rounded-full bg-emerald-500 border-2 border-white" />
+              <span
+                className={`absolute inline-flex h-full w-full rounded-full opacity-75 ${
+                  aiStatus === 'connected'
+                    ? 'bg-emerald-400 animate-ping'
+                    : aiStatus === 'fallback'
+                    ? 'bg-amber-400'
+                    : 'bg-slate-400'
+                }`}
+              />
+              <span
+                className={`relative inline-flex h-4 w-4 rounded-full border-2 border-white ${
+                  aiStatus === 'connected'
+                    ? 'bg-emerald-500'
+                    : aiStatus === 'fallback'
+                    ? 'bg-amber-500'
+                    : aiStatus === 'unavailable'
+                    ? 'bg-rose-500'
+                    : 'bg-slate-500'
+                }`}
+              />
             </span>
           </button>
         </div>
@@ -275,10 +353,48 @@ export const TraceXAssistant: React.FC<TraceXAssistantProps> = ({
               <div>
                 <div className="flex items-center gap-2">
                   <span className="font-bold text-sm tracking-tight">TRACE-X Assistant</span>
-                  <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                    Online
-                  </span>
+                  {aiStatus === 'connected' && (
+                    <span
+                      className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 border border-emerald-500/30 flex items-center gap-1"
+                      title={`Active Provider: ${providerName}`}
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      AI Connected
+                    </span>
+                  )}
+                  {aiStatus === 'fallback' && (
+                    <span
+                      className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-300 border border-amber-500/30 flex items-center gap-1"
+                      title="Operating via TRACE-X Local Cyber-Forensic Knowledge Base"
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                      Local Fallback
+                    </span>
+                  )}
+                  {aiStatus === 'unavailable' && (
+                    <span
+                      className="rounded-full bg-rose-500/20 px-2 py-0.5 text-[10px] font-semibold text-rose-300 border border-rose-500/30 flex items-center gap-1"
+                      title={providerName || 'AI service temporarily unavailable'}
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full bg-rose-400" />
+                      AI Unavailable
+                    </span>
+                  )}
+                  {aiStatus === 'offline' && (
+                    <span
+                      className="rounded-full bg-slate-500/20 px-2 py-0.5 text-[10px] font-semibold text-slate-300 border border-slate-500/30 flex items-center gap-1"
+                      title="Backend service offline; using client fallback knowledge base"
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full bg-slate-400" />
+                      Offline Mode
+                    </span>
+                  )}
+                  {aiStatus === 'connecting' && (
+                    <span className="rounded-full bg-blue-500/20 px-2 py-0.5 text-[10px] font-semibold text-blue-300 border border-blue-500/30 flex items-center gap-1">
+                      <span className="h-1.5 w-1.5 rounded-full bg-blue-400 animate-ping" />
+                      Connecting...
+                    </span>
+                  )}
                 </div>
                 <div className="flex items-center gap-2 text-[11px] text-slate-300">
                   <span>Cyber-Forensics AI Copilot</span>
@@ -407,10 +523,12 @@ export const TraceXAssistant: React.FC<TraceXAssistantProps> = ({
                             className={`rounded px-1.5 py-0.2 text-[9px] font-bold uppercase ${
                               msg.mode === 'ai_llm'
                                 ? 'bg-purple-100 text-purple-700'
-                                : 'bg-blue-100 text-blue-700'
+                                : msg.mode === 'fallback_error'
+                                ? 'bg-rose-100 text-rose-700'
+                                : 'bg-amber-100 text-amber-800'
                             }`}
                           >
-                            {msg.mode === 'ai_llm' ? 'AI LLM' : 'Forensic Engine'}
+                            {msg.mode === 'ai_llm' ? 'AI LLM' : msg.mode === 'fallback_error' ? 'AI Unavailable' : 'Local Fallback'}
                           </span>
                         )}
                       </div>

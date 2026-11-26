@@ -57,6 +57,8 @@ export const InvestigationResultsView: React.FC<InvestigationResultsViewProps> =
       <InfrastructureMap
         hops={caseData.infrastructureHops}
         primaryInfrastructure={caseData.primaryInfrastructure}
+        initialExtractionResult={caseData.extractedIps}
+        rawHeaders={caseData.rawHeaders}
       />
 
       {/* 6. Forensic Timeline */}

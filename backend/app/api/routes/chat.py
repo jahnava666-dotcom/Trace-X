@@ -1,8 +1,15 @@
-from typing import Optional, Dict, Any
-from fastapi import APIRouter, HTTPException, status
+import logging
+from typing import Optional, Dict, Any, List
+from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
-from ...services.ai_chat_service import process_chat_message, SESSION_HISTORIES
+from ...services.ai_chat_service import (
+    process_chat_message,
+    check_ai_provider_connectivity,
+    SESSION_HISTORIES
+)
+
+logger = logging.getLogger("tracex.chat")
 
 router = APIRouter(tags=["TRACE-X Assistant Chat"])
 
@@ -13,6 +20,19 @@ class ChatRequest(BaseModel):
 
 class ClearChatRequest(BaseModel):
     conversation_id: Optional[str] = "default-session"
+
+@router.get("/chat/status")
+async def chat_status_endpoint(refresh: bool = Query(False, description="Force active probe check")):
+    """
+    Check real-time AI provider connectivity and operational mode.
+    Returns:
+    - status: 'connected' | 'unavailable' | 'unconfigured'
+    - provider: Provider display name
+    - model: Active LLM model
+    - error: Sanitized error description if provider is failing
+    """
+    status_info = await check_ai_provider_connectivity(force_refresh=refresh)
+    return status_info
 
 @router.post("/chat")
 async def chat_endpoint(payload: ChatRequest):
@@ -35,7 +55,12 @@ async def chat_endpoint(payload: ChatRequest):
         )
         return result
     except Exception as err:
+        logger.error(f"[TRACE-X Chat Error] Unhandled exception processing chat: {err}", exc_info=True)
         return {
+            "answer": (
+                "An unexpected processing exception occurred while analyzing your query. "
+                "Please verify your question or consult the TRACE-X Investigations dashboard."
+            ),
             "response": (
                 "An unexpected processing exception occurred while analyzing your query. "
                 "Please verify your question or consult the TRACE-X Investigations dashboard."
@@ -45,10 +70,21 @@ async def chat_endpoint(payload: ChatRequest):
             "topic": "error_handling",
             "confidence": 0.0,
             "mode": "fallback_error",
-            "suggested_questions": ["How do I analyze an email?", "Where can I find my cases?"],
+            "provider": "TRACE-X Error Handler",
+            "suggested_questions": ["How do I analyze an email in TRACE-X?", "Where can I find my cases?"],
             "actions": [{"label": "Open Dashboard", "action": "navigate_dashboard"}],
             "error": str(err)
         }
+
+@router.get("/chat/history/{conversation_id}")
+def get_chat_history(conversation_id: str):
+    """Retrieve existing message history for an active session."""
+    history = SESSION_HISTORIES.get(conversation_id, [])
+    return {
+        "conversation_id": conversation_id,
+        "message_count": len(history),
+        "history": history
+    }
 
 @router.post("/chat/clear")
 def clear_chat_history(payload: ClearChatRequest):

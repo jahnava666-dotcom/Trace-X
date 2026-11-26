@@ -52,9 +52,11 @@ TRACE-X is an enterprise-grade digital forensics platform designed for Security 
 | `/api/evidence/{id}/download`| `GET` | Downloads raw evidence payload from the private vault |
 | `/api/reports` | `GET` | Lists all generated forensic incident reports |
 | `/api/reports/generate` | `POST` | Generates a report in PDF Dossier, STIX 2.1 CTI bundle, or JSON format |
-| `/api/chat` | `POST` | TRACE-X Assistant intelligent AI chat & intent classification endpoint |
+| `/api/chat` | `POST` | TRACE-X Assistant natural language chat & context-aware intelligence |
+| `/api/chat/status` | `GET` | Probes & returns live AI provider status (`connected`, `fallback`, `unavailable`) |
+| `/api/chat/history/{id}` | `GET` | Retrieves conversational message history for an active session |
 | `/api/chat/clear` | `POST` | Clears conversation context history for a session |
-| `/api/ai-assistant` | `POST` | Case triage, explanation, and mitigation queries |
+| `/api/ai-assistant` | `POST` | Unified case triage, explanation, and mitigation queries |
 | `/api/audit-logs` | `GET` | Immutable append-only chain-of-custody audit trail |
 
 Interactive API documentation is accessible at `http://127.0.0.1:8000/docs` (Swagger UI) and `http://127.0.0.1:8000/redoc`.
@@ -147,13 +149,28 @@ VITE_API_URL=http://localhost:8000
 ## TRACE-X Assistant Chatbot
 
 The **TRACE-X Assistant** is an intelligent cybersecurity copilot available via a floating launcher in the lower right of the platform:
-- **Natural Language Intent Recognition**: Understands questions regarding phishing, email spoofing, SPF/DKIM/DMARC alignment, Return-Path, Received headers, IP geolocation limitations, SHA-256 evidence verification, and TRACE-X navigation.
+- **Natural Language Intent Recognition**: Understands questions regarding phishing, email spoofing, SPF/DKIM/DMARC alignment, Return-Path, Received headers, IP geolocation limitations, SHA-256 evidence any other generation parameters?
+
+
+verification, and TRACE-X navigation.
 - **Robust Typo & Slang Handling**: Resilient against misspellings (e.g., *phissing*, *spoffing*, *dmrc*, *geolocashun*, *is this mail fake*).
 - **Interactive Action Buttons**: Directly invokes platform workflows (`Analyze an Email`, `View Recent Cases`, `Open Dashboard`, `Review Evidence Vault`, `Generate Report`).
 - **Context Awareness**: Inherits the active case telemetry (e.g., `CASE-1024`) when navigating investigation dossiers.
+- **Context-Aware Boundaries**: Only uses active case data when the query specifically asks about the active investigation. Answers general cybersecurity questions and general queries cleanly without repeating forensic summaries.
+- **Reliable Status Indicator**: Accurately indicates live connection state:
+  - `AI Connected` (green pulse): Real request/probe to configured LLM succeeded.
+  - `Local Fallback` (amber): Operating via built-in deterministic cyber-forensic knowledge engine.
+  - `AI Unavailable` (rose): Configured AI provider returned an error or hit rate limits (reported safely to analyst).
+  - `Offline Mode` (slate): Backend API unreachable, falling back to client-side offline knowledge base.
 - **Dual Operating Modes**:
-  1. **AI Mode**: Integrates with OpenAI, Google Gemini, Anthropic Claude, Ollama, or Groq using server-side keys without exposing secrets to the client.
-  2. **Forensic Expert Mode**: Built-in deterministic rule engine delivering accurate, domain-expert responses when external API keys are unavailable. Never hallucinates external connections.
+  1. **AI Mode**: Integrates with Google Gemini, OpenAI, Groq, Anthropic Claude, or local Ollama using server-side keys without exposing secrets to the client.
+  2. **Local Fallback Mode**: Built-in deterministic expert engine delivering accurate, domain-expert responses when external API keys are unavailable. Never hallucinates external connections.
+
+### Automated Relevance & Regression Tests
+Run the automated test suite to verify relevance and prevent repeated generic responses:
+```powershell
+.\backend\venv\Scripts\python.exe -m unittest discover -s backend/app/tests -p "test_*.py"
+```
 
 ---
 
