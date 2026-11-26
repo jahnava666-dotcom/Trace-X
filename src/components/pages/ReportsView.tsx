@@ -30,6 +30,44 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ reports, cases }) => {
     link.click();
   };
 
+  const handleExportCsv = () => {
+    if (cases.length === 0) return;
+    const headers = [
+      "Case ID",
+      "Date",
+      "Sender",
+      "Subject",
+      "Verdict",
+      "Risk Score",
+      "Status",
+      "Origin IP",
+      "Country",
+      "SPF",
+      "DKIM",
+      "DMARC"
+    ];
+    const rows = cases.map((c) => [
+      `"${c.caseId}"`,
+      `"${(c.date || '').replace(/"/g, '""')}"`,
+      `"${(c.from || c.email || '').replace(/"/g, '""')}"`,
+      `"${(c.subject || '').replace(/"/g, '""')}"`,
+      `"${c.verdict}"`,
+      c.riskScore,
+      `"${c.status}"`,
+      `"${c.primaryInfrastructure?.ip || ''}"`,
+      `"${c.primaryInfrastructure?.country || ''}"`,
+      `"${c.auth?.spf?.status || 'N/A'}"`,
+      `"${c.auth?.dkim?.status || 'N/A'}"`,
+      `"${c.auth?.dmarc?.status || 'N/A'}"`
+    ]);
+    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `TRACE-X_Investigations_Export_${new Date().toISOString().split('T')[0]}.csv`;
+    link.click();
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -38,6 +76,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ reports, cases }) => {
           <p className="text-xs sm:text-sm text-slate-500 mt-1">
             Archived incident summaries and forensic dossiers ready for compliance and security audits.
           </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            onClick={handleExportCsv}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 shadow-sm transition-all cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export Investigations (CSV)</span>
+          </button>
         </div>
       </div>
 

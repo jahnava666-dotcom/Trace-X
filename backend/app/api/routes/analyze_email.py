@@ -48,12 +48,6 @@ async def analyze_email_endpoint(
         file_bytes = rawText.encode("utf-8", errors="ignore")
         filename = "pasted_rfc822_headers.txt"
     else:
-        # Fallback to CASE-1024 demo if completely empty
-        demo_case = db.query(CaseModel).filter(CaseModel.case_id == "CASE-1024").first()
-        if demo_case:
-            case_dict = demo_case.to_dict()
-            case_dict["isSimulatedDemo"] = True
-            return case_dict
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Provide either an email file (.eml, .msg, .txt) or pasted raw RFC-822 header text."

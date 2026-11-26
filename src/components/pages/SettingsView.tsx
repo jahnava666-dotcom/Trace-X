@@ -5,14 +5,25 @@ import { testSupabaseConnection } from '../../lib/supabase';
 
 export const SettingsView: React.FC = () => {
   const { user, profile, updateProfileName, resetPassword } = useAuth();
-  const [name, setName] = useState(profile?.full_name || 'Alex Carter');
+  const [name, setName] = useState(() => {
+    return localStorage.getItem('tracex_analyst_name') || profile?.full_name || 'Alex Carter';
+  });
   const [email, setEmail] = useState(user?.email || 'alex.carter@corporate-security.net');
-  const [emailAlerts, setEmailAlerts] = useState(true);
-  const [criticalAlerts, setCriticalAlerts] = useState(true);
-  const [darkMode, setDarkMode] = useState(false);
-  const [autoReport, setAutoReport] = useState(true);
+  const [emailAlerts, setEmailAlerts] = useState(() => {
+    return localStorage.getItem('tracex_pref_email_alerts') !== 'false';
+  });
+  const [criticalAlerts, setCriticalAlerts] = useState(() => {
+    return localStorage.getItem('tracex_pref_critical_alerts') !== 'false';
+  });
+  const [darkMode, setDarkMode] = useState(() => {
+    return localStorage.getItem('tracex_pref_dark_mode') === 'true';
+  });
+  const [autoReport, setAutoReport] = useState(() => {
+    return localStorage.getItem('tracex_pref_auto_report') !== 'false';
+  });
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   // Connection test state
   const [testingConn, setTestingConn] = useState(false);
@@ -29,12 +40,27 @@ export const SettingsView: React.FC = () => {
 
   const handleSave = async () => {
     setSaving(true);
+    setSaveError(null);
+    let failed = false;
+
     if (user && name !== profile?.full_name) {
-      await updateProfileName(name);
+      const { error } = await updateProfileName(name);
+      if (error) {
+        setSaveError(error.message);
+        failed = true;
+      }
+    }
+
+    if (!failed) {
+      localStorage.setItem('tracex_analyst_name', name);
+      localStorage.setItem('tracex_pref_email_alerts', String(emailAlerts));
+      localStorage.setItem('tracex_pref_critical_alerts', String(criticalAlerts));
+      localStorage.setItem('tracex_pref_dark_mode', String(darkMode));
+      localStorage.setItem('tracex_pref_auto_report', String(autoReport));
+      setSaved(true);
+      setTimeout(() => setSaved(false), 2500);
     }
     setSaving(false);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2500);
   };
 
   const handleTestConnection = async () => {
@@ -81,6 +107,12 @@ export const SettingsView: React.FC = () => {
           <span>{saving ? 'Saving...' : saved ? 'Preferences Saved!' : 'Save Changes'}</span>
         </button>
       </div>
+
+      {saveError && (
+        <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700 animate-in fade-in">
+          Save Failed: {saveError}
+        </div>
+      )}
 
       {/* Supabase Integration Status Card */}
       <div className="rounded-2xl border border-blue-200 bg-blue-50/40 p-6 shadow-sm space-y-4">
