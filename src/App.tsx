@@ -43,6 +43,8 @@ export const App: React.FC = () => {
   const [dashboardStats, setDashboardStats] = useState<DashboardStats | undefined>(undefined);
   const [reportsList, setReportsList] = useState(MOCK_REPORTS);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [investigationsFilter, setInvestigationsFilter] = useState<string>('All');
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
 
   // Stored analysis result while animation runs
   const pendingAnalysisRef = useRef<EmailInvestigationCase | null>(null);
@@ -117,12 +119,15 @@ export const App: React.FC = () => {
 
   // 2. Analyze Email Flow
   const handleStartAnalysis = async (file?: File, rawText?: string) => {
+    setAnalysisError(null);
     setCurrentView('analyzing');
     try {
       const result = await apiClient.analyzeEmail({ file, rawText, isDemo: false });
       pendingAnalysisRef.current = result;
-    } catch {
-      pendingAnalysisRef.current = { ...CASE_1024, isSimulatedDemo: false };
+    } catch (err: any) {
+      console.error('[TRACE-X] Analysis error:', err);
+      setAnalysisError(err?.message || 'Failed to analyze email artifact.');
+      setCurrentView('analyze');
     }
   };
 
@@ -136,10 +141,11 @@ export const App: React.FC = () => {
       const newlyAnalyzed = pendingAnalysisRef.current;
       setActiveCase(newlyAnalyzed);
       setCasesList((prev) => {
-        const exists = prev.some((c) => c.caseId === newlyAnalyzed.caseId);
-        return exists ? prev : [newlyAnalyzed, ...prev];
+        const filtered = prev.filter((c) => c.caseId !== newlyAnalyzed.caseId);
+        return [newlyAnalyzed, ...filtered];
       });
       pendingAnalysisRef.current = null;
+      loadData();
     }
     setCurrentView('results');
   };
@@ -148,6 +154,25 @@ export const App: React.FC = () => {
   const handleViewCase = (caseItem: EmailInvestigationCase) => {
     setActiveCase(caseItem);
     setCurrentView('results');
+  };
+
+  const handleSelectCaseById = async (caseId: string) => {
+    const existing = casesList.find((c) => c.caseId.toLowerCase() === caseId.toLowerCase());
+    if (existing) {
+      setActiveCase(existing);
+      setCurrentView('results');
+      return;
+    }
+    const fetched = await apiClient.getInvestigationById(caseId);
+    if (fetched) {
+      setActiveCase(fetched);
+      setCurrentView('results');
+    }
+  };
+
+  const handleFilterFromStatCard = (filter: 'All' | 'Threats' | 'High Risk' | 'Critical') => {
+    setInvestigationsFilter(filter);
+    setCurrentView('investigations');
   };
 
   // 4. Case Management CRUD
@@ -219,6 +244,7 @@ export const App: React.FC = () => {
         onNavigateHome={() => setCurrentView('landing')}
         onOpenMobileMenu={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
         isMobileMenuOpen={isMobileMenuOpen}
+        onSelectCase={handleSelectCaseById}
       />
 
       <div className="flex-1 flex overflow-hidden">
@@ -238,6 +264,7 @@ export const App: React.FC = () => {
                 cases={casesList}
                 onViewCase={handleViewCase}
                 onNavigateToAnalyze={() => setCurrentView('analyze')}
+                onFilterStatCard={handleFilterFromStatCard}
                 stats={dashboardStats}
                 isDemoFallback={isDemoFallback}
               />
@@ -247,6 +274,8 @@ export const App: React.FC = () => {
               <DropZone
                 onStartAnalysis={handleStartAnalysis}
                 onUseDemo={handleUseDemoEmail}
+                errorMessage={analysisError}
+                onClearError={() => setAnalysisError(null)}
               />
             )}
 
@@ -269,6 +298,7 @@ export const App: React.FC = () => {
                 onViewCase={handleViewCase}
                 onDeleteCase={handleDeleteCase}
                 onUpdateStatus={handleUpdateStatus}
+                initialVerdictFilter={investigationsFilter}
               />
             )}
 

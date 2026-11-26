@@ -1,6 +1,6 @@
 import React from 'react';
 import { EmailInvestigationCase } from '../../types/forensics';
-import { StatCards } from './StatCards';
+import { StatCards, StatCardFilter } from './StatCards';
 import { RecentTable } from './RecentTable';
 import { Shield, Sparkles, Mail, Database, Activity } from 'lucide-react';
 import { DashboardStats } from '../../services/statsService';
@@ -9,6 +9,7 @@ interface DashboardViewProps {
   cases: EmailInvestigationCase[];
   onViewCase: (c: EmailInvestigationCase) => void;
   onNavigateToAnalyze: () => void;
+  onFilterStatCard?: (filter: StatCardFilter) => void;
   stats?: DashboardStats;
   isDemoFallback?: boolean;
 }
@@ -17,10 +18,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   cases,
   onViewCase,
   onNavigateToAnalyze,
+  onFilterStatCard,
   stats,
   isDemoFallback = false
 }) => {
-  const dynamicAnalyzed = stats?.analyzedCount ?? (cases.length > 0 ? cases.length : 128);
+  const dynamicAnalyzed = stats?.analyzedCount ?? cases.length;
   const dynamicThreats =
     stats?.threatsCount ?? cases.filter((c) => c.verdict !== 'Likely Safe').length;
   const dynamicHigh =
@@ -36,7 +38,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="flex items-center gap-2">
             <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse"></span>
             <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 font-mono">
-              SOC Mail Gateway • Real-Time Supabase Protection
+              SOC Mail Gateway • Real-Time Forensics Engine
             </span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight mt-1">
@@ -56,7 +58,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           ) : (
             <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
               <Database className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Live Postgres Telemetry</span>
+              <span>Live Database Telemetry</span>
             </div>
           )}
 
@@ -77,6 +79,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         highRiskCount={dynamicHigh}
         criticalCount={dynamicCritical}
         isRealtimeLive={stats?.isRealtimeLive ?? !isDemoFallback}
+        onCardClick={onFilterStatCard}
       />
 
       {/* Recent Investigations Table */}

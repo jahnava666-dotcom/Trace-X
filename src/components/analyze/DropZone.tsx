@@ -1,12 +1,19 @@
 import React, { useState, useRef } from 'react';
-import { UploadCloud, FileText, Sparkles, ShieldAlert, AlertCircle, FileCode, CheckCircle2 } from 'lucide-react';
+import { UploadCloud, FileText, Sparkles, ShieldAlert, AlertCircle, FileCode, CheckCircle2, X } from 'lucide-react';
 
 interface DropZoneProps {
   onStartAnalysis: (file?: File, rawText?: string, isDemo?: boolean) => void;
   onUseDemo: () => void;
+  errorMessage?: string | null;
+  onClearError?: () => void;
 }
 
-export const DropZone: React.FC<DropZoneProps> = ({ onStartAnalysis, onUseDemo }) => {
+export const DropZone: React.FC<DropZoneProps> = ({
+  onStartAnalysis,
+  onUseDemo,
+  errorMessage,
+  onClearError
+}) => {
   const [isDragOver, setIsDragOver] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [activeTab, setActiveTab] = useState<'upload' | 'paste'>('upload');
@@ -61,6 +68,28 @@ export const DropZone: React.FC<DropZoneProps> = ({ onStartAnalysis, onUseDemo }
           Upload a suspicious email to begin forensic analysis. Extract authentication headers, detect evasive IOCs, and trace infrastructure hops.
         </p>
       </div>
+
+      {/* Error Alert */}
+      {errorMessage && (
+        <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-700 flex items-start justify-between gap-3 animate-in fade-in">
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+            <div>
+              <span className="font-bold block">Analysis Failed</span>
+              <p className="mt-0.5">{errorMessage}</p>
+            </div>
+          </div>
+          {onClearError && (
+            <button
+              onClick={onClearError}
+              className="text-red-500 hover:text-red-800 transition-colors cursor-pointer"
+              aria-label="Dismiss error"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Mode Switcher */}
       <div className="flex justify-center">

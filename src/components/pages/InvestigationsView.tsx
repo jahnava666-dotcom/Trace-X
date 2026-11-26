@@ -8,21 +8,29 @@ interface InvestigationsViewProps {
   onViewCase: (c: EmailInvestigationCase) => void;
   onDeleteCase?: (caseId: string) => Promise<void> | void;
   onUpdateStatus?: (caseId: string, newStatus: 'Open' | 'Under Review' | 'Mitigated' | 'Closed') => Promise<void> | void;
+  initialVerdictFilter?: string;
 }
 
 export const InvestigationsView: React.FC<InvestigationsViewProps> = ({
   cases,
   onViewCase,
   onDeleteCase,
-  onUpdateStatus
+  onUpdateStatus,
+  initialVerdictFilter = 'All'
 }) => {
-  const [filterVerdict, setFilterVerdict] = useState<string>('All');
+  const [filterVerdict, setFilterVerdict] = useState<string>(initialVerdictFilter);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [caseToDelete, setCaseToDelete] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [statusMenuOpen, setStatusMenuOpen] = useState<string | null>(null);
 
-  const filterOptions = ['All', 'Safe', 'Suspicious', 'High Risk', 'Critical'];
+  React.useEffect(() => {
+    if (initialVerdictFilter) {
+      setFilterVerdict(initialVerdictFilter);
+    }
+  }, [initialVerdictFilter]);
+
+  const filterOptions = ['All', 'Threats', 'Critical', 'High Risk', 'Suspicious', 'Safe'];
   const statusOptions: Array<'Open' | 'Under Review' | 'Mitigated' | 'Closed'> = [
     'Open',
     'Under Review',
@@ -33,6 +41,10 @@ export const InvestigationsView: React.FC<InvestigationsViewProps> = ({
   const filteredCases = cases.filter((c) => {
     // Verdict filter
     if (filterVerdict === 'Safe' && c.verdict !== 'Likely Safe') return false;
+    if (filterVerdict === 'Threats' && c.verdict === 'Likely Safe') return false;
+    if (filterVerdict === 'Suspicious' && c.verdict !== 'Suspicious') return false;
+    if (filterVerdict === 'High Risk' && c.verdict !== 'High Risk') return false;
+    if (filterVerdict === 'Critical' && c.verdict !== 'Critical Threat') return false;
     if (filterVerdict === 'Suspicious' && c.verdict !== 'Suspicious') return false;
     if (filterVerdict === 'High Risk' && c.verdict !== 'High Risk') return false;
     if (filterVerdict === 'Critical' && c.verdict !== 'Critical Threat') return false;

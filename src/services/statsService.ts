@@ -12,47 +12,62 @@ export interface DashboardStats {
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 
 export async function fetchDashboardStats(): Promise<DashboardStats> {
-  // 1. Try FastAPI backend live cases
+  // 1. Try FastAPI backend live stats endpoint directly
   try {
-    const res = await fetch(`${API_BASE_URL}/api/cases`);
+    const res = await fetch(`${API_BASE_URL}/api/cases/stats`);
     if (res.ok) {
-      const cases: EmailInvestigationCase[] = await res.json();
-      if (cases && cases.length > 0) {
-        let highRisk = 0;
-        let critical = 0;
-        let threats = 0;
-
-        cases.forEach((c) => {
-          if (c.verdict === 'Critical Threat') {
-            critical++;
-            threats++;
-          } else if (c.verdict === 'High Risk') {
-            highRisk++;
-            threats++;
-          } else if (c.verdict === 'Suspicious') {
-            threats++;
-          }
-        });
-
-        return {
-          analyzedCount: cases.length,
-          threatsCount: threats,
-          highRiskCount: highRisk,
-          criticalCount: critical,
-          isRealtimeLive: true
-        };
-      }
+      const data = await res.json();
+      return {
+        analyzedCount: Number(data.analyzedCount ?? 0),
+        threatsCount: Number(data.threatsCount ?? 0),
+        highRiskCount: Number(data.highRiskCount ?? 0),
+        criticalCount: Number(data.criticalCount ?? 0),
+        isRealtimeLive: Boolean(data.isRealtimeLive ?? true)
+      };
     }
   } catch (backendErr) {
     console.warn('[TRACE-X Stats] Backend stats error:', backendErr);
   }
 
-  // 2. Try Supabase fallback
+  // 2. Try FastAPI backend live cases as fallback
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/cases`);
+    if (res.ok) {
+      const cases: EmailInvestigationCase[] = await res.json();
+      let highRisk = 0;
+      let critical = 0;
+      let threats = 0;
+
+      cases.forEach((c) => {
+        if (c.verdict === 'Critical Threat') {
+          critical++;
+          threats++;
+        } else if (c.verdict === 'High Risk') {
+          highRisk++;
+          threats++;
+        } else if (c.verdict === 'Suspicious') {
+          threats++;
+        }
+      });
+
+      return {
+        analyzedCount: cases.length,
+        threatsCount: threats,
+        highRiskCount: highRisk,
+        criticalCount: critical,
+        isRealtimeLive: true
+      };
+    }
+  } catch (backendErr) {
+    console.warn('[TRACE-X Stats] Backend cases error:', backendErr);
+  }
+
+  // 3. Try Supabase fallback if user authenticated
   try {
     const { data: authData } = await supabase.auth.getUser();
     if (authData.user) {
       const { data: invData } = await supabase.from('investigations').select('severity');
-      if (invData && invData.length > 0) {
+      if (invData) {
         let highRisk = 0;
         let critical = 0;
         let threats = 0;
@@ -74,12 +89,12 @@ export async function fetchDashboardStats(): Promise<DashboardStats> {
     //
   }
 
-  // Default initial stats
+  // Real empty database counts (never hardcoded 128, 34, 17, 8)
   return {
-    analyzedCount: 128,
-    threatsCount: 34,
-    highRiskCount: 17,
-    criticalCount: 8,
+    analyzedCount: 0,
+    threatsCount: 0,
+    highRiskCount: 0,
+    criticalCount: 0,
     isRealtimeLive: false
   };
 }

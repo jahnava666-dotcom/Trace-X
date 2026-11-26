@@ -4,11 +4,84 @@ import { EvidenceItem, VerificationResult } from '../services/evidenceService';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 
+export interface AppNotification {
+  id: string;
+  caseId?: string | null;
+  title: string;
+  desc: string;
+  time: string;
+  unread: boolean;
+  urgent: boolean;
+  type?: 'threat_alert' | 'audit_event';
+}
+
+export interface GlobalSearchResult {
+  cases: EmailInvestigationCase[];
+  evidence: EvidenceItem[];
+  totalMatches: number;
+  query: string;
+}
+
 /**
  * TRACE-X Production Client Layer
  * Communicates with FastAPI Digital Forensics & Threat Intelligence Backend
  */
 export const apiClient = {
+  // GET /api/cases/stats
+  getDashboardStats: async (): Promise<{
+    analyzedCount: number;
+    threatsCount: number;
+    highRiskCount: number;
+    criticalCount: number;
+    likelySafeCount: number;
+    suspiciousCount: number;
+    isRealtimeLive: boolean;
+  }> => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/cases/stats`);
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch (err) {
+      console.warn('[TRACE-X] Error fetching dashboard stats:', err);
+    }
+    return {
+      analyzedCount: 0,
+      threatsCount: 0,
+      highRiskCount: 0,
+      criticalCount: 0,
+      likelySafeCount: 0,
+      suspiciousCount: 0,
+      isRealtimeLive: false
+    };
+  },
+
+  // GET /api/search?q=...
+  globalSearch: async (q: string): Promise<GlobalSearchResult> => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/search?q=${encodeURIComponent(q.trim())}`);
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch (err) {
+      console.warn('[TRACE-X] Error in global search:', err);
+    }
+    return { cases: [], evidence: [], totalMatches: 0, query: q };
+  },
+
+  // GET /api/notifications
+  getNotifications: async (): Promise<AppNotification[]> => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/notifications`);
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch (err) {
+      console.warn('[TRACE-X] Error fetching notifications:', err);
+    }
+    return [];
+  },
+
   // GET /api/health
   checkHealth: async (): Promise<{ status: string; version: string; database: string }> => {
     try {

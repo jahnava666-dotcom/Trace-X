@@ -1,20 +1,241 @@
 from datetime import datetime
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
+from sqlalchemy import or_, desc, asc
 from ...db.session import get_db
 from ...models.case import CaseModel
+from ...models.evidence import EvidenceModel
 from ...models.audit import AuditLogModel
 from ...schemas.forensics import UpdateStatusRequest
 
 router = APIRouter(tags=["Investigation Cases"])
 
-@router.get("/cases")
-def list_investigation_cases(
+@router.get("/cases/stats")
+def get_dashboard_statistics(
     db: Session = Depends(get_db)
 ):
-    """List all recorded investigation cases ordered by creation date."""
-    cases = db.query(CaseModel).order_by(CaseModel.created_at.desc()).all()
+    """
+    Compute genuine dashboard statistics from actual database records.
+    Returns real counts; handles empty databases without artificial padding.
+    """
+    total_cases = db.query(CaseModel).count()
+    if total_cases == 0:
+        return {
+            "analyzedCount": 0,
+            "threatsCount": 0,
+            "highRiskCount": 0,
+            "criticalCount": 0,
+            "likelySafeCount": 0,
+            "suspiciousCount": 0,
+            "isRealtimeLive": True
+        }
+
+    critical_count = db.query(CaseModel).filter(CaseModel.verdict == "Critical Threat").count()
+    high_risk_count = db.query(CaseModel).filter(CaseModel.verdict == "High Risk").count()
+    suspicious_count = db.query(CaseModel).filter(CaseModel.verdict == "Suspicious").count()
+    likely_safe_count = db.query(CaseModel).filter(CaseModel.verdict == "Likely Safe").count()
+    threats_count = critical_count + high_risk_count + suspicious_count
+
+    return {
+        "analyzedCount": total_cases,
+        "threatsCount": threats_count,
+        "highRiskCount": high_risk_count,
+        "criticalCount": critical_count,
+        "likelySafeCount": likely_safe_count,
+        "suspiciousCount": suspicious_count,
+        "isRealtimeLive": True
+    }
+
+@router.get("/search")
+def global_search(
+    q: str = Query(..., min_length=1, description="Search query string"),
+    db: Session = Depends(get_db)
+):
+    """
+    Global forensic search across Case IDs, IP addresses, sender emails,
+    domains, subjects, and evidence SHA-256 hashes.
+    """
+    query_str = q.strip()
+    if not query_str:
+        return {"cases": [], "evidence": [], "totalMatches": 0, "query": ""}
+
+    search_pattern = f"%{query_str}%"
+    
+    # 1. Direct text match on CaseModel
+    direct_cases = db.query(CaseModel).filter(
+        or_(
+            CaseModel.case_id.ilike(search_pattern),
+            CaseModel.email.ilike(search_pattern),
+            CaseModel.from_address.ilike(search_pattern),
+            CaseModel.subject.ilike(search_pattern)
+        )
+    ).all()
+    
+    matched_case_ids = {c.case_id: c.to_dict() for c in direct_cases}
+    
+    # 2. Check JSON fields or all cases for IP / domain matches
+    all_cases = db.query(CaseModel).all()
+    q_lower = query_str.lower()
+    for c in all_cases:
+        if c.case_id in matched_case_ids:
+            continue
+        c_dict = c.to_dict()
+        match_found = False
+        primary_ip = (c_dict.get("primaryInfrastructure") or {}).get("ip", "").lower()
+        if q_lower in primary_ip:
+            match_found = True
+        if not match_found:
+            for hop in c_dict.get("infrastructureHops", []):
+                if q_lower in (hop.get("ip") or "").lower() or q_lower in (hop.get("isp") or "").lower() or q_lower in (hop.get("country") or "").lower():
+                    match_found = True
+                    break
+        if not match_found:
+            iocs = c_dict.get("iocs", {})
+            for ip in iocs.get("ips", []):
+                if q_lower in ip.lower():
+                    match_found = True; break
+            for d in iocs.get("domains", []):
+                if q_lower in d.lower():
+                    match_found = True; break
+            for u in iocs.get("urls", []):
+                if q_lower in u.lower():
+                    match_found = True; break
+            for att in iocs.get("attachments", []):
+                if q_lower in (att.get("sha256") or "").lower() or q_lower in (att.get("filename") or "").lower():
+                    match_found = True; break
+        if match_found:
+            matched_case_ids[c.case_id] = c_dict
+
+    # 3. Search Evidence Vault
+    matched_evidence = db.query(EvidenceModel).filter(
+        or_(
+            EvidenceModel.sha256_hash.ilike(search_pattern),
+            EvidenceModel.description.ilike(search_pattern),
+            EvidenceModel.source.ilike(search_pattern),
+            EvidenceModel.investigation_id.ilike(search_pattern)
+        )
+    ).limit(20).all()
+    evidence_dicts = [e.to_dict() for e in matched_evidence]
+
+    for ev in evidence_dicts:
+        inv_id = ev.get("investigation_id")
+        if inv_id and inv_id not in matched_case_ids:
+            c = db.query(CaseModel).filter(CaseModel.case_id.ilike(inv_id)).first()
+            if c:
+                matched_case_ids[c.case_id] = c.to_dict()
+
+    results_cases = list(matched_case_ids.values())
+    return {
+        "cases": results_cases,
+        "evidence": evidence_dicts,
+        "totalMatches": len(results_cases) + len(evidence_dicts),
+        "query": query_str
+    }
+
+@router.get("/notifications")
+def get_system_notifications(
+    db: Session = Depends(get_db)
+):
+    """
+    Retrieve real application notifications derived from actual
+    investigation records and audit log events.
+    """
+    audit_logs = db.query(AuditLogModel).order_by(AuditLogModel.created_at.desc()).limit(15).all()
+    recent_cases = db.query(CaseModel).order_by(CaseModel.created_at.desc()).limit(10).all()
+
+    notifications = []
+    
+    # 1. Critical and High-Risk case alerts
+    for c in recent_cases:
+        if c.verdict in ("Critical Threat", "High Risk"):
+            urgent = (c.verdict == "Critical Threat")
+            notifications.append({
+                "id": f"notif-case-{c.case_id}",
+                "caseId": c.case_id,
+                "title": f"{c.verdict}: {c.case_id}",
+                "desc": f"{c.subject} (Score: {c.risk_score}/100) from {c.from_address}",
+                "time": c.date.split(",")[0] if "," in c.date else c.date,
+                "unread": True,
+                "urgent": urgent,
+                "type": "threat_alert"
+            })
+            
+    # 2. Audit log activity
+    for log in audit_logs:
+        action_title = {
+            "EMAIL_ANALYZED": "Email Analysis Completed",
+            "CASE_RECORDED": "Investigation Cataloged",
+            "CASE_STATUS_UPDATED": "Case Status Changed",
+            "CASE_DELETED": "Case Record Archived",
+            "EVIDENCE_STORED": "Evidence Secured in Vault"
+        }.get(log.action, f"System Event: {log.action}")
+        
+        meta = log.metadata_json or {}
+        desc = meta.get("subject") or meta.get("title") or f"Resource {log.resource_type} {log.resource_id or ''}".strip()
+        time_str = log.created_at.strftime("%b %d, %H:%M") if log.created_at else "Recently"
+        
+        notifications.append({
+            "id": f"notif-audit-{log.id}",
+            "caseId": log.resource_id if log.resource_type == "INVESTIGATION" else None,
+            "title": action_title,
+            "desc": desc,
+            "time": time_str,
+            "unread": False,
+            "urgent": False,
+            "type": "audit_event"
+        })
+
+    return notifications[:12]
+
+@router.get("/cases")
+def list_investigation_cases(
+    search: Optional[str] = Query(None, description="Search across caseId, sender, subject, IP"),
+    verdict: Optional[str] = Query(None, description="Filter by verdict"),
+    status_filter: Optional[str] = Query(None, alias="status", description="Filter by status"),
+    sort_by: Optional[str] = Query("date", description="Sort by 'date' or 'riskScore'"),
+    order: Optional[str] = Query("desc", description="'asc' or 'desc'"),
+    db: Session = Depends(get_db)
+):
+    """List all recorded investigation cases with optional filtering, search, and sorting."""
+    query = db.query(CaseModel)
+
+    if verdict and verdict != "All":
+        if verdict == "Safe":
+            query = query.filter(CaseModel.verdict == "Likely Safe")
+        elif verdict == "Threats":
+            query = query.filter(CaseModel.verdict != "Likely Safe")
+        elif verdict == "Critical":
+            query = query.filter(CaseModel.verdict == "Critical Threat")
+        else:
+            query = query.filter(CaseModel.verdict.ilike(verdict))
+
+    if status_filter and status_filter != "All":
+        query = query.filter(CaseModel.status.ilike(status_filter))
+
+    if search and search.strip():
+        s = f"%{search.strip()}%"
+        query = query.filter(
+            or_(
+                CaseModel.case_id.ilike(s),
+                CaseModel.email.ilike(s),
+                CaseModel.from_address.ilike(s),
+                CaseModel.subject.ilike(s)
+            )
+        )
+
+    if sort_by == "riskScore":
+        if order == "asc":
+            query = query.order_by(asc(CaseModel.risk_score))
+        else:
+            query = query.order_by(desc(CaseModel.risk_score))
+    else:
+        if order == "asc":
+            query = query.order_by(asc(CaseModel.created_at))
+        else:
+            query = query.order_by(desc(CaseModel.created_at))
+
+    cases = query.all()
     return [c.to_dict() for c in cases]
 
 @router.post("/cases", status_code=status.HTTP_201_CREATED)
