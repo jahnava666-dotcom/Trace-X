@@ -673,11 +673,16 @@ export const apiClient = {
     success: boolean;
     syncType?: string;
     messagesFound?: number;
+    imported?: number;
     importedCount?: number;
+    skippedCount?: number;
+    failedCount?: number;
     spamCount?: number;
     genuineCount?: number;
     reviewCount?: number;
+    warnings?: string[];
     message?: string;
+    error?: string;
   }> => {
     try {
       const res = await fetch(`${API_BASE_URL}/api/gmail/sync`, {
@@ -685,18 +690,26 @@ export const apiClient = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ maxMessages })
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        return await res.json();
+        return {
+          ...data,
+          importedCount: data.importedCount ?? data.imported ?? 0,
+          message: data.message || `Synchronized ${data.importedCount ?? data.imported ?? 0} messages successfully.`
+        };
       }
-      const errData = await res.json().catch(() => ({}));
       return {
         success: false,
-        message: errData.detail || 'Gmail synchronization failed'
+        importedCount: data.importedCount ?? data.imported ?? 0,
+        message: data.detail || data.message || data.error || 'Gmail synchronization failed',
+        warnings: data.warnings || []
       };
     } catch (err) {
       return {
         success: false,
-        message: err instanceof Error ? err.message : 'Network error during sync'
+        importedCount: 0,
+        message: err instanceof Error ? err.message : 'Network error during sync',
+        warnings: []
       };
     }
   },

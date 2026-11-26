@@ -105,13 +105,13 @@ class GmailService:
             return resp.json()
 
     @staticmethod
-    async def get_valid_access_token(account: GmailAccountModel, db: Session) -> str:
-        """Retrieve valid access token, automatically refreshing if expired."""
+    async def get_valid_access_token(account: GmailAccountModel, db: Session, force_refresh: bool = False) -> str:
+        """Retrieve valid access token, automatically refreshing if expired or explicitly requested."""
         decrypted_access = decrypt_token(account.encrypted_access_token)
         now = datetime.utcnow()
         
-        # If token is still valid with > 2 minute buffer, return it
-        if account.token_expiry and account.token_expiry > (now + timedelta(seconds=120)):
+        # If token is still valid with > 5 minute buffer and not force_refresh, return it
+        if not force_refresh and account.token_expiry and account.token_expiry > (now + timedelta(seconds=300)):
             return decrypted_access
 
         # Attempt token refresh
@@ -126,7 +126,7 @@ class GmailService:
                 "refresh_token": decrypted_refresh,
                 "grant_type": "refresh_token"
             }
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(timeout=15.0) as client:
                 resp = await client.post(GOOGLE_TOKEN_URL, data=data)
                 if resp.status_code == 200:
                     token_data = resp.json()
@@ -137,6 +137,8 @@ class GmailService:
                     account.token_expiry = datetime.utcnow() + timedelta(seconds=expires_in)
                     db.commit()
                     return new_access
+                else:
+                    print(f"[TRACE-X Gmail] Refresh token endpoint returned HTTP {resp.status_code}: {resp.text}")
         except Exception as err:
             print(f"[TRACE-X Gmail] Token refresh warning: {err}")
 
@@ -267,10 +269,12 @@ class GmailService:
 
         start_time = datetime.utcnow()
         imported = 0
+        skipped_count = 0
+        failed_count = 0
         spam_count = 0
         genuine_count = 0
         review_count = 0
-        log_details = []
+        warnings_list = []
 
         try:
             token = await GmailService.get_valid_access_token(account, db)
@@ -280,8 +284,15 @@ class GmailService:
             # COPY-ONLY: We read messages using standard readonly queries
             list_url = f"{GMAIL_API_BASE}/messages?maxResults={max_messages}&q=in:inbox"
             
-            async with httpx.AsyncClient(timeout=20.0) as client:
+            async with httpx.AsyncClient(timeout=25.0) as client:
                 resp = await client.get(list_url, headers=headers)
+                # If HTTP 401 Unauthorized, force token refresh and retry once
+                if resp.status_code == 401:
+                    print("[TRACE-X Gmail] 401 Unauthorized encountered. Forcing token refresh and retrying...")
+                    token = await GmailService.get_valid_access_token(account, db, force_refresh=True)
+                    headers = {"Authorization": f"Bearer {token}"}
+                    resp = await client.get(list_url, headers=headers)
+
                 if resp.status_code != 200:
                     raise Exception(f"Gmail messages list failed (HTTP {resp.status_code}): {resp.text}")
                 
@@ -299,114 +310,129 @@ class GmailService:
                         GmailSyncedMessageModel.gmail_message_id == gmail_msg_id
                     ).first()
                     if existing:
+                        skipped_count += 1
                         continue  # Already imported and classified
 
-                    # Fetch raw message
-                    get_url = f"{GMAIL_API_BASE}/messages/{gmail_msg_id}?format=raw"
-                    msg_resp = await client.get(get_url, headers=headers)
-                    if msg_resp.status_code != 200:
-                        continue
-
-                    msg_json = msg_resp.json()
-                    raw_base64 = msg_json.get("raw", "")
-                    raw_bytes = base64.urlsafe_b64decode(raw_base64.encode("utf-8"))
-
-                    # Parse MIME text and attachments
-                    mime_info = GmailService.parse_mime_structure(raw_bytes)
-
-                    # Pass through TRACE-X deep forensic analysis engine
-                    case_dict = await parse_and_analyze_email(
-                        content=raw_bytes,
-                        filename=f"gmail_{gmail_msg_id}.eml",
-                        raw_text=None
-                    )
-
-                    # Record case in TRACE-X repository
-                    db_case = CaseModel(
-                        case_id=case_dict["caseId"],
-                        email=case_dict["email"],
-                        date=case_dict["date"],
-                        received_time=case_dict["receivedTime"],
-                        subject=case_dict["subject"],
-                        from_address=case_dict["from"],
-                        reply_to=case_dict.get("replyTo", ""),
-                        return_path=case_dict.get("returnPath", ""),
-                        message_id=case_dict.get("messageId", ""),
-                        risk_score=case_dict["riskScore"],
-                        verdict=case_dict["verdict"],
-                        summary=case_dict["summary"],
-                        status="Open" if case_dict["riskScore"] >= 60 else "Closed",
-                        assigned_analyst="TRACE-X Automated Gmail Classifier",
-                        auth=case_dict["auth"],
-                        signals=case_dict["signals"],
-                        infrastructure_hops=case_dict["infrastructureHops"],
-                        primary_infrastructure=case_dict["primaryInfrastructure"],
-                        timeline=case_dict["timeline"],
-                        threat_intel=case_dict["threatIntel"],
-                        iocs=case_dict["iocs"],
-                        recommended_actions=case_dict["recommendedActions"],
-                        raw_headers=case_dict.get("rawHeaders", ""),
-                        is_simulated_demo=False,
-                        geo_metadata=case_dict.get("geoMetadata", {})
-                    )
-                    db.add(db_case)
-
-                    # Store copy in Evidence Vault
                     try:
-                        store_evidence_file(
-                            db=db,
-                            file_bytes=raw_bytes,
+                        # Fetch raw message
+                        get_url = f"{GMAIL_API_BASE}/messages/{gmail_msg_id}?format=raw"
+                        msg_resp = await client.get(get_url, headers=headers)
+                        if msg_resp.status_code == 401:
+                            token = await GmailService.get_valid_access_token(account, db, force_refresh=True)
+                            headers = {"Authorization": f"Bearer {token}"}
+                            msg_resp = await client.get(get_url, headers=headers)
+
+                        if msg_resp.status_code != 200:
+                            warn = f"Message {gmail_msg_id} fetch failed (HTTP {msg_resp.status_code})"
+                            warnings_list.append(warn)
+                            failed_count += 1
+                            continue
+
+                        msg_json = msg_resp.json()
+                        raw_base64 = msg_json.get("raw", "")
+                        raw_bytes = base64.urlsafe_b64decode(raw_base64.encode("utf-8"))
+
+                        # Parse MIME text and attachments
+                        mime_info = GmailService.parse_mime_structure(raw_bytes)
+
+                        # Pass through TRACE-X deep forensic analysis engine
+                        case_dict = await parse_and_analyze_email(
+                            content=raw_bytes,
                             filename=f"gmail_{gmail_msg_id}.eml",
-                            investigation_id=case_dict["caseId"],
-                            evidence_type="Gmail Inbound EML",
-                            description=f"Automated Gmail mailbox copy for {case_dict['caseId']}"
+                            raw_text=None
                         )
-                    except Exception:
-                        pass
 
-                    # 3-State Classification (Spam, Genuine, Review Required)
-                    folder, display_verdict, reason = GmailService.classify_email_verdict(
-                        risk_score=case_dict["riskScore"],
-                        verdict=case_dict["verdict"],
-                        auth_summary=case_dict["auth"],
-                        signals=case_dict["signals"]
-                    )
+                        # Record case in TRACE-X repository
+                        db_case = CaseModel(
+                            case_id=case_dict["caseId"],
+                            email=case_dict["email"],
+                            date=case_dict["date"],
+                            received_time=case_dict["receivedTime"],
+                            subject=case_dict["subject"],
+                            from_address=case_dict["from"],
+                            reply_to=case_dict.get("replyTo", ""),
+                            return_path=case_dict.get("returnPath", ""),
+                            message_id=case_dict.get("messageId", ""),
+                            risk_score=case_dict["riskScore"],
+                            verdict=case_dict["verdict"],
+                            summary=case_dict["summary"],
+                            status="Open" if case_dict["riskScore"] >= 60 else "Closed",
+                            assigned_analyst="TRACE-X Automated Gmail Classifier",
+                            auth=case_dict["auth"],
+                            signals=case_dict["signals"],
+                            infrastructure_hops=case_dict["infrastructureHops"],
+                            primary_infrastructure=case_dict["primaryInfrastructure"],
+                            timeline=case_dict["timeline"],
+                            threat_intel=case_dict["threatIntel"],
+                            iocs=case_dict["iocs"],
+                            recommended_actions=case_dict["recommendedActions"],
+                            raw_headers=case_dict.get("rawHeaders", ""),
+                            is_simulated_demo=False,
+                            geo_metadata=case_dict.get("geoMetadata", {})
+                        )
+                        db.add(db_case)
 
-                    if folder == "spam":
-                        spam_count += 1
-                    elif folder == "genuine":
-                        genuine_count += 1
-                    else:
-                        review_count += 1
+                        # Store copy in Evidence Vault
+                        try:
+                            store_evidence_file(
+                                db=db,
+                                file_bytes=raw_bytes,
+                                filename=f"gmail_{gmail_msg_id}.eml",
+                                investigation_id=case_dict["caseId"],
+                                evidence_type="Gmail Inbound EML",
+                                description=f"Automated Gmail mailbox copy for {case_dict['caseId']}"
+                            )
+                        except Exception:
+                            pass
 
-                    # Create Synced Message Record
-                    synced_msg = GmailSyncedMessageModel(
-                        id=f"gmsg_{gmail_msg_id}",
-                        gmail_message_id=gmail_msg_id,
-                        gmail_thread_id=msg_json.get("threadId"),
-                        account_id=account.id,
-                        user_id=account.user_id,
-                        case_id=case_dict["caseId"],
-                        sender=case_dict["from"],
-                        recipient=case_dict.get("email"),
-                        subject=case_dict["subject"],
-                        date=case_dict["date"],
-                        received_timestamp=datetime.utcnow(),
-                        snippet=msg_json.get("snippet", ""),
-                        raw_headers=case_dict.get("rawHeaders", ""),
-                        body_plain=mime_info["body_plain"],
-                        body_html=mime_info["body_html"],
-                        attachments_json=mime_info["attachments"],
-                        folder=folder,
-                        risk_score=case_dict["riskScore"],
-                        verdict=display_verdict,
-                        classification_reason=reason,
-                        auth_summary=case_dict["auth"],
-                        threat_indicators=case_dict["threatIntel"],
-                        user_override=False
-                    )
-                    db.add(synced_msg)
-                    imported += 1
+                        # 3-State Classification (Spam, Genuine, Review Required)
+                        folder, display_verdict, reason = GmailService.classify_email_verdict(
+                            risk_score=case_dict["riskScore"],
+                            verdict=case_dict["verdict"],
+                            auth_summary=case_dict["auth"],
+                            signals=case_dict["signals"]
+                        )
+
+                        if folder == "spam":
+                            spam_count += 1
+                        elif folder == "genuine":
+                            genuine_count += 1
+                        else:
+                            review_count += 1
+
+                        # Create Synced Message Record
+                        synced_msg = GmailSyncedMessageModel(
+                            id=f"gmsg_{gmail_msg_id}",
+                            gmail_message_id=gmail_msg_id,
+                            gmail_thread_id=msg_json.get("threadId"),
+                            account_id=account.id,
+                            user_id=account.user_id,
+                            case_id=case_dict["caseId"],
+                            sender=case_dict["from"],
+                            recipient=case_dict.get("email"),
+                            subject=case_dict["subject"],
+                            date=case_dict["date"],
+                            received_timestamp=datetime.utcnow(),
+                            snippet=msg_json.get("snippet", ""),
+                            raw_headers=case_dict.get("rawHeaders", ""),
+                            body_plain=mime_info["body_plain"],
+                            body_html=mime_info["body_html"],
+                            attachments_json=mime_info["attachments"],
+                            folder=folder,
+                            risk_score=case_dict["riskScore"],
+                            verdict=display_verdict,
+                            classification_reason=reason,
+                            auth_summary=case_dict["auth"],
+                            threat_indicators=case_dict["threatIntel"],
+                            user_override=False
+                        )
+                        db.add(synced_msg)
+                        imported += 1
+                    except Exception as msg_err:
+                        warn = f"Failed processing message {gmail_msg_id}: {str(msg_err)}"
+                        warnings_list.append(warn)
+                        failed_count += 1
+                        print(f"[TRACE-X Gmail Sync Warning] {warn}")
 
                 # Update Account State
                 account.total_messages_synced += imported
@@ -414,17 +440,24 @@ class GmailService:
                 account.sync_status = "idle"
                 account.error_message = None
 
+                status_label = "success" if failed_count == 0 else "partial_success"
+                detail_summary = (
+                    f"Sync completed ({status_label}). "
+                    f"Imported {imported} new emails, skipped {skipped_count} existing, failed {failed_count}. "
+                    f"(Spam: {spam_count}, Genuine: {genuine_count}, Review: {review_count})"
+                )
+
                 # Log sync history
                 sync_log = GmailSyncLogModel(
                     account_id=account.id,
                     user_id=account.user_id,
                     sync_type=sync_type,
-                    status="success",
+                    status=status_label,
                     messages_imported=imported,
                     spam_count=spam_count,
                     genuine_count=genuine_count,
                     review_count=review_count,
-                    details=f"Sync completed. Imported {imported} new emails. (Spam: {spam_count}, Genuine: {genuine_count}, Review: {review_count})",
+                    details=detail_summary,
                     started_at=start_time,
                     completed_at=datetime.utcnow()
                 )
@@ -437,9 +470,12 @@ class GmailService:
                     resource_id=account.email,
                     metadata_json={
                         "imported": imported,
+                        "skipped": skipped_count,
+                        "failed": failed_count,
                         "spam": spam_count,
                         "genuine": genuine_count,
-                        "review": review_count
+                        "review": review_count,
+                        "warnings": warnings_list
                     }
                 ))
 
@@ -447,9 +483,15 @@ class GmailService:
                 return {
                     "success": True,
                     "imported": imported,
+                    "importedCount": imported,
+                    "messagesFound": len(msg_items),
+                    "skippedCount": skipped_count,
+                    "failedCount": failed_count,
                     "spamCount": spam_count,
                     "genuineCount": genuine_count,
-                    "reviewCount": review_count
+                    "reviewCount": review_count,
+                    "warnings": warnings_list,
+                    "message": detail_summary
                 }
 
         except Exception as e:
@@ -468,7 +510,19 @@ class GmailService:
             ))
             db.commit()
             print(f"[TRACE-X Gmail Sync Exception] {e}")
-            return {"success": False, "error": str(e), "imported": 0}
+            return {
+                "success": False,
+                "error": str(e),
+                "message": f"Synchronization error: {str(e)}",
+                "imported": 0,
+                "importedCount": 0,
+                "skippedCount": skipped_count,
+                "failedCount": failed_count,
+                "spamCount": 0,
+                "genuineCount": 0,
+                "reviewCount": 0,
+                "warnings": [str(e)]
+            }
 
 def email_hash_bytes(data: bytes) -> str:
     import hashlib

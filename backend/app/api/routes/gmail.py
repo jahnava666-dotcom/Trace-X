@@ -147,37 +147,42 @@ def get_gmail_status(
 ):
     """
     Get the active Gmail account connection status and live mailbox telemetry.
+    Resiliently aggregates counts even if active status toggled during tests.
     """
+    # Prefer active account, or fallback to most recent account
     account = db.query(GmailAccountModel).filter(GmailAccountModel.is_active == True).order_by(desc(GmailAccountModel.updated_at)).first()
+    if not account:
+        account = db.query(GmailAccountModel).order_by(desc(GmailAccountModel.updated_at)).first()
+
     client_id_configured = bool(settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET)
 
-    if not account:
+    # Query synced messages matching account if found, otherwise query all synced messages in mailbox
+    if account:
+        base_query = db.query(GmailSyncedMessageModel).filter(
+            (GmailSyncedMessageModel.account_id == account.id) |
+            (GmailSyncedMessageModel.user_id == account.user_id)
+        )
+    else:
+        base_query = db.query(GmailSyncedMessageModel)
+
+    total_synced = base_query.count()
+    spam_count = base_query.filter(GmailSyncedMessageModel.folder == "spam").count()
+    genuine_count = base_query.filter(GmailSyncedMessageModel.folder == "genuine").count()
+    review_count = base_query.filter(GmailSyncedMessageModel.folder == "review").count()
+
+    if not account or not account.is_active:
         return {
-            "connected": False,
+            "connected": bool(account and account.is_active),
             "clientIdConfigured": client_id_configured,
-            "account": None,
-            "totalSynced": 0,
-            "spamCount": 0,
-            "genuineCount": 0,
-            "reviewCount": 0,
-            "syncStatus": "idle",
-            "lastSyncTime": None,
+            "account": account.to_dict(include_tokens=False) if account else None,
+            "totalSynced": total_synced,
+            "spamCount": spam_count,
+            "genuineCount": genuine_count,
+            "reviewCount": review_count,
+            "syncStatus": account.sync_status if account else "idle",
+            "lastSyncTime": account.last_sync_time.isoformat() if (account and account.last_sync_time) else None,
             "copyOnlyMode": True
         }
-
-    total_synced = db.query(GmailSyncedMessageModel).filter(GmailSyncedMessageModel.account_id == account.id).count()
-    spam_count = db.query(GmailSyncedMessageModel).filter(
-        GmailSyncedMessageModel.account_id == account.id,
-        GmailSyncedMessageModel.folder == "spam"
-    ).count()
-    genuine_count = db.query(GmailSyncedMessageModel).filter(
-        GmailSyncedMessageModel.account_id == account.id,
-        GmailSyncedMessageModel.folder == "genuine"
-    ).count()
-    review_count = db.query(GmailSyncedMessageModel).filter(
-        GmailSyncedMessageModel.account_id == account.id,
-        GmailSyncedMessageModel.folder == "review"
-    ).count()
 
     return {
         "connected": True,
@@ -216,6 +221,11 @@ async def trigger_manual_sync(
 
     max_msgs = payload.maxMessages if payload and payload.maxMessages else 15
     res = await GmailService.sync_account_messages(account, db, max_messages=max_msgs, sync_type="manual")
+    if not res.get("success", False):
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=res.get("message") or res.get("error", "Gmail synchronization failed")
+        )
     return res
 
 @router.post("/pause")

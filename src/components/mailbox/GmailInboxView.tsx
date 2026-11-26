@@ -57,9 +57,9 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [selectedMessage, setSelectedMessage] = useState<GmailSyncedMessage | null>(null);
   const [isViewerOpen, setIsViewerOpen] = useState<boolean>(false);
-  const [notificationMsg, setNotificationMsg] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
+  const [notificationMsg, setNotificationMsg] = useState<{ text: string; type: 'success' | 'error' | 'info' | 'warning' } | null>(null);
 
-  const showNotification = (text: string, type: 'success' | 'error' | 'info' = 'info') => {
+  const showNotification = (text: string, type: 'success' | 'error' | 'info' | 'warning' = 'info') => {
     setNotificationMsg({ text, type });
     setTimeout(() => setNotificationMsg(null), 4000);
   };
@@ -93,6 +93,23 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
     fetchMessages();
   }, [fetchStatus, fetchMessages]);
 
+  // Resilient count computation matching mailbox messages
+  const totalEmailsCount = status.totalSynced > 0
+    ? status.totalSynced
+    : (totalCount > 0 ? totalCount : messages.length);
+
+  const threatsDetectedCount = status.spamCount > 0
+    ? status.spamCount
+    : messages.filter(m => m.folder === 'spam').length;
+
+  const genuineEmailsCount = status.genuineCount > 0
+    ? status.genuineCount
+    : messages.filter(m => m.folder === 'genuine').length;
+
+  const pendingReviewCount = status.reviewCount > 0
+    ? status.reviewCount
+    : messages.filter(m => m.folder === 'review').length;
+
   // Connect Gmail: Redirect to OAuth URL
   const handleConnectGmail = async () => {
     try {
@@ -115,17 +132,20 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
     try {
       const res = await apiClient.syncGmailNow(15);
       if (res.success) {
-        showNotification(
-          `Sync complete: ${res.importedCount ?? 0} new emails analyzed. (${res.spamCount ?? 0} spam, ${res.genuineCount ?? 0} genuine, ${res.reviewCount ?? 0} review)`,
-          'success'
-        );
+        const imported = res.importedCount ?? res.imported ?? 0;
+        const msg = res.message || `Sync complete: ${imported} new emails analyzed. (${res.spamCount ?? 0} spam, ${res.genuineCount ?? 0} genuine, ${res.reviewCount ?? 0} review)`;
+        showNotification(msg, 'success');
+        if (res.warnings && res.warnings.length > 0) {
+          showNotification(`Notice: ${res.warnings.length} warning(s) during sync: ${res.warnings[0]}`, 'warning');
+        }
       } else {
-        showNotification(res.message || 'Gmail sync finished with warnings.', 'error');
+        const errorDetail = res.message || res.error || 'Gmail synchronization encountered an issue.';
+        showNotification(errorDetail, 'error');
       }
       await fetchStatus();
       await fetchMessages();
     } catch (err) {
-      showNotification('Sync operation encountered an error.', 'error');
+      showNotification('Sync operation encountered a network error.', 'error');
     } finally {
       setIsSyncing(false);
     }
@@ -211,6 +231,8 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
               ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
               : notificationMsg.type === 'error'
               ? 'bg-red-50 text-red-800 border-red-200'
+              : notificationMsg.type === 'warning'
+              ? 'bg-amber-50 text-amber-800 border-amber-200'
               : 'bg-blue-50 text-blue-800 border-blue-200'
           }`}
         >
@@ -329,7 +351,7 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
 
       {/* Metrics Cards Bar */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-        {/* Total Synced */}
+        {/* Total Emails */}
         <div
           onClick={() => setActiveFolder('all')}
           className={`p-4 rounded-2xl border transition-all cursor-pointer ${
@@ -339,14 +361,14 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
           }`}
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase text-slate-500">Total Synced</span>
+            <span className="text-xs font-bold uppercase text-slate-500">Total Emails</span>
             <Inbox className="w-4 h-4 text-blue-600" />
           </div>
-          <p className="text-2xl font-extrabold text-slate-900 mt-2">{status.totalSynced}</p>
+          <p className="text-2xl font-extrabold text-slate-900 mt-2">{totalEmailsCount}</p>
           <span className="text-[11px] text-slate-400 font-medium">All ingested messages</span>
         </div>
 
-        {/* Spam / Threat Folder */}
+        {/* Threats Detected */}
         <div
           onClick={() => setActiveFolder('spam')}
           className={`p-4 rounded-2xl border transition-all cursor-pointer ${
@@ -356,14 +378,14 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
           }`}
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase text-red-600">Spam / Threats</span>
+            <span className="text-xs font-bold uppercase text-red-600">Threats Detected</span>
             <ShieldAlert className="w-4 h-4 text-red-600" />
           </div>
-          <p className="text-2xl font-extrabold text-red-600 mt-2">{status.spamCount}</p>
+          <p className="text-2xl font-extrabold text-red-600 mt-2">{threatsDetectedCount}</p>
           <span className="text-[11px] text-red-500/80 font-medium">Score &ge; 60 or Malicious</span>
         </div>
 
-        {/* Genuine Folder */}
+        {/* Genuine Emails */}
         <div
           onClick={() => setActiveFolder('genuine')}
           className={`p-4 rounded-2xl border transition-all cursor-pointer ${
@@ -373,14 +395,14 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
           }`}
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase text-emerald-600">Genuine Folder</span>
+            <span className="text-xs font-bold uppercase text-emerald-600">Genuine Emails</span>
             <ShieldCheck className="w-4 h-4 text-emerald-600" />
           </div>
-          <p className="text-2xl font-extrabold text-emerald-600 mt-2">{status.genuineCount}</p>
+          <p className="text-2xl font-extrabold text-emerald-600 mt-2">{genuineEmailsCount}</p>
           <span className="text-[11px] text-emerald-600/80 font-medium">Score &lt; 30 • Valid Auth</span>
         </div>
 
-        {/* Review Required Queue */}
+        {/* Pending Review */}
         <div
           onClick={() => setActiveFolder('review')}
           className={`p-4 rounded-2xl border transition-all cursor-pointer ${
@@ -390,10 +412,10 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
           }`}
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase text-amber-600">Review Required</span>
+            <span className="text-xs font-bold uppercase text-amber-600">Pending Review</span>
             <AlertTriangle className="w-4 h-4 text-amber-600" />
           </div>
-          <p className="text-2xl font-extrabold text-amber-600 mt-2">{status.reviewCount}</p>
+          <p className="text-2xl font-extrabold text-amber-600 mt-2">{pendingReviewCount}</p>
           <span className="text-[11px] text-amber-600/80 font-medium">Score 30-59 • Suspicious</span>
         </div>
       </div>
@@ -411,7 +433,7 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
                   : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
               }`}
             >
-              All Messages ({status.totalSynced})
+              All Messages ({totalEmailsCount})
             </button>
 
             <button
@@ -423,7 +445,7 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
               }`}
             >
               <ShieldAlert className="w-3.5 h-3.5" />
-              <span>Spam / Threats ({status.spamCount})</span>
+              <span>Spam / Threats ({threatsDetectedCount})</span>
             </button>
 
             <button
@@ -435,7 +457,7 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
               }`}
             >
               <ShieldCheck className="w-3.5 h-3.5" />
-              <span>Genuine ({status.genuineCount})</span>
+              <span>Genuine ({genuineEmailsCount})</span>
             </button>
 
             <button
@@ -447,7 +469,7 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
               }`}
             >
               <AlertTriangle className="w-3.5 h-3.5" />
-              <span>Review Required ({status.reviewCount})</span>
+              <span>Review Required ({pendingReviewCount})</span>
             </button>
           </div>
 
