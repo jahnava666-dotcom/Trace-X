@@ -7,6 +7,15 @@ from .config import settings
 def _get_fernet_instance() -> Fernet:
     """Derive a deterministic 32-byte Fernet key from the configured encryption key."""
     raw_key = getattr(settings, "GMAIL_TOKEN_ENCRYPTION_KEY", "tracex-default-secret-key-32-chars")
+    if not raw_key:
+        raw_key = "tracex-default-secret-key-32-chars"
+    # If raw_key is already a valid urlsafe base64 32-byte key (44 chars) for Fernet
+    try:
+        key_bytes = raw_key.encode("utf-8").strip()
+        if len(key_bytes) == 44:
+            return Fernet(key_bytes)
+    except Exception:
+        pass
     derived_key = base64.urlsafe_b64encode(hashlib.sha256(raw_key.encode("utf-8")).digest())
     return Fernet(derived_key)
 
