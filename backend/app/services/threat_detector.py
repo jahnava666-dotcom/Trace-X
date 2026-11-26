@@ -129,20 +129,31 @@ def analyze_threats(
             "title": "DMARC Policy Rejection",
             "category": "Authentication",
             "severity": "high",
-            "scoreImpact": 15,
+            "scoreImpact": 18,
             "explanation": "Domain alignment failed under strict DMARC rejection policy.",
             "evidence": auth_results.get("dmarc", {}).get("technicalDetails", "DMARC alignment failed."),
             "iconName": "ShieldAlert"
         })
-    elif spf_status == "FAIL":
+    if spf_status == "FAIL":
         signals.append({
             "id": f"sig-{len(signals) + 1}",
             "title": "SPF Sender Authorization Failure",
             "category": "Authentication",
             "severity": "medium",
-            "scoreImpact": 12,
+            "scoreImpact": 15,
             "explanation": "Originating mail server is not authorized by domain's published SPF policy.",
             "evidence": auth_results.get("spf", {}).get("technicalDetails", "SPF failure."),
+            "iconName": "ShieldX"
+        })
+    if dkim_status in ("FAIL", "SUSPICIOUS"):
+        signals.append({
+            "id": f"sig-{len(signals) + 1}",
+            "title": "DKIM Signature Verification Failure",
+            "category": "Authentication",
+            "severity": "medium",
+            "scoreImpact": 14,
+            "explanation": "Cryptographic email signature failed integrity verification or is missing.",
+            "evidence": auth_results.get("dkim", {}).get("technicalDetails", "DKIM validation failed."),
             "iconName": "ShieldX"
         })
 
@@ -320,6 +331,11 @@ def analyze_threats(
 
     # Calculate overall risk score
     total_score = sum(s["scoreImpact"] for s in signals)
+    # If high or critical severity threat signals exist, risk score floor is at least 45 (Suspicious)
+    has_high_or_crit = any(s.get("severity") in ("high", "critical") for s in signals)
+    if has_high_or_crit and total_score < 45:
+        total_score = 45
+
     # Baseline if signals found
     clamped_score = min(max(total_score, 12 if signals else 8), 98)
 
