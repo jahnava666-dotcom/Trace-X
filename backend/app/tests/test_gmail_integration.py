@@ -219,7 +219,8 @@ class TestGmailIntegration(unittest.TestCase):
 
     def test_pause_resume_disconnect_workflow(self):
         """Test pause, resume, and disconnect endpoints for active Gmail account."""
-        # Deactivate any leftover accounts first to ensure deterministic single active account
+        # Save IDs of existing active accounts to restore after test so live user accounts are preserved
+        prior_active_ids = [a.id for a in self.db.query(GmailAccountModel).filter(GmailAccountModel.is_active == True).all()]
         self.db.query(GmailAccountModel).update({"is_active": False})
         self.db.commit()
 
@@ -235,30 +236,34 @@ class TestGmailIntegration(unittest.TestCase):
         self.db.commit()
         self.db.refresh(acc)
 
-        # 1. Pause sync
-        res_pause = self.client.post("/api/gmail/pause")
-        self.assertEqual(res_pause.status_code, 200)
-        self.assertEqual(res_pause.json().get("status"), "paused")
-        self.db.refresh(acc)
-        self.assertEqual(acc.sync_status, "paused")
+        try:
+            # 1. Pause sync
+            res_pause = self.client.post("/api/gmail/pause")
+            self.assertEqual(res_pause.status_code, 200)
+            self.assertEqual(res_pause.json().get("status"), "paused")
+            self.db.refresh(acc)
+            self.assertEqual(acc.sync_status, "paused")
 
-        # 2. Resume sync
-        res_resume = self.client.post("/api/gmail/resume")
-        self.assertEqual(res_resume.status_code, 200)
-        self.assertEqual(res_resume.json().get("status"), "idle")
-        self.db.refresh(acc)
-        self.assertEqual(acc.sync_status, "idle")
+            # 2. Resume sync
+            res_resume = self.client.post("/api/gmail/resume")
+            self.assertEqual(res_resume.status_code, 200)
+            self.assertEqual(res_resume.json().get("status"), "idle")
+            self.db.refresh(acc)
+            self.assertEqual(acc.sync_status, "idle")
 
-        # 3. Disconnect
-        res_disconnect = self.client.post("/api/gmail/disconnect")
-        self.assertEqual(res_disconnect.status_code, 200)
-        self.db.refresh(acc)
-        self.assertFalse(acc.is_active)
-        self.assertEqual(acc.encrypted_access_token, "")
-
-        # Clean up
-        self.db.delete(acc)
-        self.db.commit()
+            # 3. Disconnect
+            res_disconnect = self.client.post("/api/gmail/disconnect")
+            self.assertEqual(res_disconnect.status_code, 200)
+            self.db.refresh(acc)
+            self.assertFalse(acc.is_active)
+            self.assertEqual(acc.encrypted_access_token, "")
+        finally:
+            # Clean up test account
+            self.db.delete(acc)
+            # Restore previously active accounts
+            if prior_active_ids:
+                self.db.query(GmailAccountModel).filter(GmailAccountModel.id.in_(prior_active_ids)).update({"is_active": True}, synchronize_session=False)
+            self.db.commit()
 
     def test_sync_deduplication_and_copy_only_behavior(self):
         """Test that sync_account_messages ingests email copy, deduplicates subsequent runs, and never mutates mailbox."""
@@ -276,7 +281,7 @@ class TestGmailIntegration(unittest.TestCase):
             user_id="dedup-analyst",
             email="dedup.test@example.com",
             encrypted_access_token=encrypt_token("mock-access-token"),
-            is_active=True,
+            is_active=False,
             sync_status="idle"
         )
         self.db.add(acc)
