@@ -11,6 +11,7 @@ import { EvidenceVaultView } from './components/pages/EvidenceVaultView';
 import { ThreatIntelView } from './components/pages/ThreatIntelView';
 import { ReportsView } from './components/pages/ReportsView';
 import { SettingsView } from './components/pages/SettingsView';
+import { GmailInboxView } from './components/mailbox/GmailInboxView';
 import { CASE_1024, RECENT_INVESTIGATIONS, MOCK_REPORTS } from './data/mockData';
 import { EmailInvestigationCase } from './types/forensics';
 import { apiClient } from './api/client';
@@ -27,6 +28,7 @@ export const App: React.FC = () => {
   const [currentView, setCurrentView] = useState<
     | 'landing'
     | 'dashboard'
+    | 'mailbox'
     | 'analyze'
     | 'analyzing'
     | 'results'
@@ -69,6 +71,14 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const tabParam = params.get('tab');
+    if (tabParam === 'mailbox') {
+      setCurrentView('mailbox');
+    }
+  }, []);
+
+  useEffect(() => {
     loadData();
   }, [user, loadData]);
 
@@ -98,6 +108,7 @@ export const App: React.FC = () => {
   // Active sidebar navigation mapping
   const getSidebarTab = (): NavigationTab => {
     if (currentView === 'dashboard') return 'dashboard';
+    if (currentView === 'mailbox') return 'mailbox';
     if (currentView === 'analyze' || currentView === 'analyzing') return 'analyze';
     if (currentView === 'investigations' || currentView === 'results') return 'investigations';
     if (currentView === 'evidence') return 'evidence';
@@ -194,7 +205,9 @@ export const App: React.FC = () => {
 
   // 5. Sidebar Nav Selection
   const handleSelectSidebarTab = (tab: NavigationTab) => {
-    if (tab === 'analyze') {
+    if (tab === 'mailbox') {
+      setCurrentView('mailbox');
+    } else if (tab === 'analyze') {
       setCurrentView('analyze');
     } else if (tab === 'investigations') {
       setCurrentView('investigations');
@@ -264,9 +277,19 @@ export const App: React.FC = () => {
                 cases={casesList}
                 onViewCase={handleViewCase}
                 onNavigateToAnalyze={() => setCurrentView('analyze')}
+                onNavigateToMailbox={() => setCurrentView('mailbox')}
                 onFilterStatCard={handleFilterFromStatCard}
                 stats={dashboardStats}
                 isDemoFallback={isDemoFallback}
+              />
+            )}
+
+            {currentView === 'mailbox' && (
+              <GmailInboxView
+                onOpenInvestigationCase={(caseData) => {
+                  setActiveCase(caseData);
+                  setCurrentView('results');
+                }}
               />
             )}
 

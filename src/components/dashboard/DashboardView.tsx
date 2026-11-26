@@ -9,6 +9,7 @@ interface DashboardViewProps {
   cases: EmailInvestigationCase[];
   onViewCase: (c: EmailInvestigationCase) => void;
   onNavigateToAnalyze: () => void;
+  onNavigateToMailbox?: () => void;
   onFilterStatCard?: (filter: StatCardFilter) => void;
   stats?: DashboardStats;
   isDemoFallback?: boolean;
@@ -18,6 +19,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   cases,
   onViewCase,
   onNavigateToAnalyze,
+  onNavigateToMailbox,
   onFilterStatCard,
   stats,
   isDemoFallback = false
@@ -60,6 +62,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <Database className="w-3.5 h-3.5 text-emerald-600" />
               <span>Live Database Telemetry</span>
             </div>
+          )}
+
+          {onNavigateToMailbox && (
+            <button
+              onClick={onNavigateToMailbox}
+              className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs sm:text-sm font-bold text-white shadow-lg shadow-slate-900/10 hover:bg-slate-800 transition-all hover:scale-[1.01] cursor-pointer"
+            >
+              <Mail className="h-4 w-4 text-emerald-400" />
+              <span>Gmail Mailbox</span>
+            </button>
           )}
 
           <button

@@ -1,0 +1,455 @@
+import base64
+import email
+from email import policy
+import re
+import html
+from datetime import datetime, timedelta
+from typing import Optional, Dict, Any, List, Tuple
+import httpx
+from sqlalchemy.orm import Session
+from sqlalchemy import desc
+
+from ..core.config import settings
+from ..core.security import sanitize_filename
+from ..core.encryption import encrypt_token, decrypt_token
+from ..models.gmail import GmailAccountModel, GmailSyncedMessageModel, GmailSyncLogModel
+from ..models.case import CaseModel
+from ..models.audit import AuditLogModel
+from .email_parser import parse_and_analyze_email
+from .evidence_service import store_evidence_file
+
+# Google OAuth Constants
+GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me"
+
+GMAIL_SCOPES = [
+    "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/userinfo.email"
+]
+
+def sanitize_email_html(raw_html: Optional[str]) -> str:
+    """
+    Sanitize email HTML content to prevent XSS and script execution.
+    Removes <script>, <object>, <iframe>, <embed>, inline JavaScript event handlers,
+    and javascript: URI schemes.
+    """
+    if not raw_html:
+        return ""
+
+    sanitized = raw_html
+    # Remove script tags and content
+    sanitized = re.sub(r"(?is)<script[^>]*>.*?</script>", "", sanitized)
+    # Remove style tags that might load external assets maliciously
+    sanitized = re.sub(r"(?is)<iframe[^>]*>.*?</iframe>", "", sanitized)
+    sanitized = re.sub(r"(?is)<object[^>]*>.*?</object>", "", sanitized)
+    sanitized = re.sub(r"(?is)<embed[^>]*>.*?</embed>", "", sanitized)
+    # Strip javascript: URLs in href and src
+    sanitized = re.sub(r'(?i)href=["\']?javascript:[^"\'>]+["\']?', 'href="#"', sanitized)
+    sanitized = re.sub(r'(?i)src=["\']?javascript:[^"\'>]+["\']?', 'src=""', sanitized)
+    # Strip inline event handlers (onload, onerror, onclick, etc.)
+    sanitized = re.sub(r'(?i)\son\w+\s*=\s*["\'][^"\']*["\']', '', sanitized)
+    sanitized = re.sub(r'(?i)\son\w+\s*=\s*[^\s>]+', '', sanitized)
+    
+    return sanitized
+
+class GmailService:
+    sanitize_email_html = staticmethod(sanitize_email_html)
+
+    @staticmethod
+    def get_oauth_authorization_url(state: str) -> str:
+        """Construct the Google OAuth 2.0 consent URL."""
+        client_id = settings.GOOGLE_CLIENT_ID
+        redirect_uri = settings.GOOGLE_REDIRECT_URI
+        scope_str = "%20".join(GMAIL_SCOPES)
+        
+        # When Client ID is not yet provided, return instructions URL
+        if not client_id:
+            return f"https://accounts.google.com/o/oauth2/v2/auth?scope={scope_str}&state={state}&redirect_uri={redirect_uri}&response_type=code"
+
+        params = [
+            f"client_id={client_id}",
+            f"redirect_uri={redirect_uri}",
+            "response_type=code",
+            f"scope={scope_str}",
+            "access_type=offline",
+            "prompt=consent",
+            f"state={state}"
+        ]
+        return f"{GOOGLE_AUTH_URL}?" + "&".join(params)
+
+    @staticmethod
+    async def exchange_code_for_tokens(code: str) -> Dict[str, Any]:
+        """Exchange authorization code for OAuth access and refresh tokens."""
+        data = {
+            "code": code,
+            "client_id": settings.GOOGLE_CLIENT_ID,
+            "client_secret": settings.GOOGLE_CLIENT_SECRET,
+            "redirect_uri": settings.GOOGLE_REDIRECT_URI,
+            "grant_type": "authorization_code"
+        }
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(GOOGLE_TOKEN_URL, data=data)
+            if resp.status_code != 200:
+                raise Exception(f"Failed to exchange Google OAuth code: {resp.text}")
+            return resp.json()
+
+    @staticmethod
+    async def fetch_gmail_profile(access_token: str) -> Dict[str, Any]:
+        """Fetch the authenticated user's Gmail address and mailbox profile."""
+        headers = {"Authorization": f"Bearer {access_token}"}
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(f"{GMAIL_API_BASE}/profile", headers=headers)
+            if resp.status_code != 200:
+                raise Exception(f"Failed to fetch Gmail profile: {resp.text}")
+            return resp.json()
+
+    @staticmethod
+    async def get_valid_access_token(account: GmailAccountModel, db: Session) -> str:
+        """Retrieve valid access token, automatically refreshing if expired."""
+        decrypted_access = decrypt_token(account.encrypted_access_token)
+        now = datetime.utcnow()
+        
+        # If token is still valid with > 2 minute buffer, return it
+        if account.token_expiry and account.token_expiry > (now + timedelta(seconds=120)):
+            return decrypted_access
+
+        # Attempt token refresh
+        decrypted_refresh = decrypt_token(account.encrypted_refresh_token)
+        if not decrypted_refresh:
+            return decrypted_access  # Fallback to current token
+
+        try:
+            data = {
+                "client_id": settings.GOOGLE_CLIENT_ID,
+                "client_secret": settings.GOOGLE_CLIENT_SECRET,
+                "refresh_token": decrypted_refresh,
+                "grant_type": "refresh_token"
+            }
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.post(GOOGLE_TOKEN_URL, data=data)
+                if resp.status_code == 200:
+                    token_data = resp.json()
+                    new_access = token_data.get("access_token")
+                    expires_in = token_data.get("expires_in", 3600)
+                    
+                    account.encrypted_access_token = encrypt_token(new_access)
+                    account.token_expiry = datetime.utcnow() + timedelta(seconds=expires_in)
+                    db.commit()
+                    return new_access
+        except Exception as err:
+            print(f"[TRACE-X Gmail] Token refresh warning: {err}")
+
+        return decrypted_access
+
+    @staticmethod
+    def classify_email_verdict(risk_score: int, verdict: str, auth_summary: dict, signals: list) -> Tuple[str, str, str]:
+        """
+        Classify email into TRACE-X three-folder taxonomy:
+        - 'spam': Confirmed malicious or high-risk threat (score >= 60 or Critical/High Risk).
+        - 'genuine': Sufficiently low-risk with positive security verification (score < 30 and SPF/DKIM pass).
+        - 'review': Ambiguous, inconclusive, or suspicious messages requiring analyst review.
+        Returns: (folder, display_verdict, explanation)
+        """
+        spf_status = (auth_summary.get("spf") or {}).get("status", "").upper()
+        dkim_status = (auth_summary.get("dkim") or {}).get("status", "").upper()
+        dmarc_status = (auth_summary.get("dmarc") or {}).get("status", "").upper()
+
+        # 1. Spam / Threat Classification
+        if risk_score >= 60 or verdict in ("Critical Threat", "High Risk"):
+            reason = f"Classified as Spam/Threat: Composite risk score is {risk_score}/100 with verdict '{verdict}'."
+            if dmarc_status == "FAIL" or spf_status == "FAIL":
+                reason += f" Detected authentication failures (SPF: {spf_status}, DMARC: {dmarc_status})."
+            if signals:
+                top_signal = signals[0].get("title", "High-severity anomaly")
+                reason += f" Primary threat indicator: {top_signal}."
+            return "spam", "Spam / Threat", reason
+
+        # 2. Genuine Classification
+        # Require score < 30 AND no severe header spoofing AND at least SPF or DKIM passing
+        has_auth_pass = (spf_status == "PASS" or dkim_status == "PASS" or dmarc_status == "PASS")
+        has_auth_fail = (spf_status == "FAIL" or dkim_status == "FAIL" or dmarc_status == "FAIL")
+
+        if risk_score < 30 and verdict == "Likely Safe" and has_auth_pass and not has_auth_fail:
+            reason = (
+                f"Classified as Genuine: Low threat score ({risk_score}/100) backed by verified protocol "
+                f"authentication (SPF: {spf_status}, DKIM: {dkim_status}, DMARC: {dmarc_status}). "
+                f"No spoofing or phishing indicators observed."
+            )
+            return "genuine", "Genuine", reason
+
+        # 3. Review Required (Ambiguous / Inconclusive)
+        reason = (
+            f"Classified as Review Required: Inconclusive forensic signals (Score: {risk_score}/100, "
+            f"Verdict: {verdict}). Authentication profile: SPF {spf_status or 'N/A'}, DKIM {dkim_status or 'N/A'}. "
+            f"Requires analyst inspection to confirm legitimacy."
+        )
+        return "review", "Review Required", reason
+
+    @staticmethod
+    def parse_mime_structure(msg_bytes: bytes) -> Dict[str, Any]:
+        """Parse raw MIME message into text, HTML, and attachment descriptors."""
+        msg = email.message_from_bytes(msg_bytes, policy=policy.default)
+        
+        body_plain = ""
+        body_html = ""
+        attachments = []
+
+        if msg.is_multipart():
+            for part in msg.walk():
+                content_type = part.get_content_type()
+                content_disposition = str(part.get("Content-Disposition", ""))
+
+                if "attachment" in content_disposition:
+                    filename = sanitize_filename(part.get_filename() or "unnamed_attachment")
+                    payload = part.get_payload(decode=True) or b""
+                    attachments.append({
+                        "filename": filename,
+                        "size": len(payload),
+                        "fileType": content_type,
+                        "sha256": email_hash_bytes(payload)
+                    })
+                elif content_type == "text/plain" and not body_plain:
+                    payload = part.get_payload(decode=True)
+                    body_plain = payload.decode(part.get_content_charset() or "utf-8", errors="replace") if payload else ""
+                elif content_type == "text/html" and not body_html:
+                    payload = part.get_payload(decode=True)
+                    raw_h = payload.decode(part.get_content_charset() or "utf-8", errors="replace") if payload else ""
+                    body_html = sanitize_email_html(raw_h)
+        else:
+            content_type = msg.get_content_type()
+            payload = msg.get_payload(decode=True)
+            text_content = payload.decode(msg.get_content_charset() or "utf-8", errors="replace") if payload else ""
+            if content_type == "text/html":
+                body_html = sanitize_email_html(text_content)
+            else:
+                body_plain = text_content
+
+        return {
+            "body_plain": body_plain,
+            "body_html": body_html,
+            "attachments": attachments
+        }
+
+    @staticmethod
+    async def sync_account_messages(
+        account: GmailAccountModel,
+        db: Session,
+        max_messages: int = 15,
+        sync_type: str = "manual"
+    ) -> Dict[str, Any]:
+        """
+        Synchronize a copy of recent messages from Gmail account in COPY-ONLY MODE.
+        Never alters, moves, or deletes messages in user's real Gmail mailbox.
+        """
+        account.sync_status = "syncing"
+        db.commit()
+
+        start_time = datetime.utcnow()
+        imported = 0
+        spam_count = 0
+        genuine_count = 0
+        review_count = 0
+        log_details = []
+
+        try:
+            token = await GmailService.get_valid_access_token(account, db)
+            headers = {"Authorization": f"Bearer {token}"}
+
+            # Query recent inbox messages
+            # COPY-ONLY: We read messages using standard readonly queries
+            list_url = f"{GMAIL_API_BASE}/messages?maxResults={max_messages}&q=in:inbox"
+            
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                resp = await client.get(list_url, headers=headers)
+                if resp.status_code != 200:
+                    raise Exception(f"Gmail messages list failed (HTTP {resp.status_code}): {resp.text}")
+                
+                list_data = resp.json()
+                msg_items = list_data.get("messages", [])
+
+                for item in msg_items:
+                    gmail_msg_id = item.get("id")
+                    if not gmail_msg_id:
+                        continue
+
+                    # Deduplication Check
+                    existing = db.query(GmailSyncedMessageModel).filter(
+                        GmailSyncedMessageModel.account_id == account.id,
+                        GmailSyncedMessageModel.gmail_message_id == gmail_msg_id
+                    ).first()
+                    if existing:
+                        continue  # Already imported and classified
+
+                    # Fetch raw message
+                    get_url = f"{GMAIL_API_BASE}/messages/{gmail_msg_id}?format=raw"
+                    msg_resp = await client.get(get_url, headers=headers)
+                    if msg_resp.status_code != 200:
+                        continue
+
+                    msg_json = msg_resp.json()
+                    raw_base64 = msg_json.get("raw", "")
+                    raw_bytes = base64.urlsafe_b64decode(raw_base64.encode("utf-8"))
+
+                    # Parse MIME text and attachments
+                    mime_info = GmailService.parse_mime_structure(raw_bytes)
+
+                    # Pass through TRACE-X deep forensic analysis engine
+                    case_dict = await parse_and_analyze_email(
+                        content=raw_bytes,
+                        filename=f"gmail_{gmail_msg_id}.eml",
+                        raw_text=None
+                    )
+
+                    # Record case in TRACE-X repository
+                    db_case = CaseModel(
+                        case_id=case_dict["caseId"],
+                        email=case_dict["email"],
+                        date=case_dict["date"],
+                        received_time=case_dict["receivedTime"],
+                        subject=case_dict["subject"],
+                        from_address=case_dict["from"],
+                        reply_to=case_dict.get("replyTo", ""),
+                        return_path=case_dict.get("returnPath", ""),
+                        message_id=case_dict.get("messageId", ""),
+                        risk_score=case_dict["riskScore"],
+                        verdict=case_dict["verdict"],
+                        summary=case_dict["summary"],
+                        status="Open" if case_dict["riskScore"] >= 60 else "Closed",
+                        assigned_analyst="TRACE-X Automated Gmail Classifier",
+                        auth=case_dict["auth"],
+                        signals=case_dict["signals"],
+                        infrastructure_hops=case_dict["infrastructureHops"],
+                        primary_infrastructure=case_dict["primaryInfrastructure"],
+                        timeline=case_dict["timeline"],
+                        threat_intel=case_dict["threatIntel"],
+                        iocs=case_dict["iocs"],
+                        recommended_actions=case_dict["recommendedActions"],
+                        raw_headers=case_dict.get("rawHeaders", ""),
+                        is_simulated_demo=False,
+                        geo_metadata=case_dict.get("geoMetadata", {})
+                    )
+                    db.add(db_case)
+
+                    # Store copy in Evidence Vault
+                    try:
+                        store_evidence_file(
+                            db=db,
+                            file_bytes=raw_bytes,
+                            filename=f"gmail_{gmail_msg_id}.eml",
+                            investigation_id=case_dict["caseId"],
+                            evidence_type="Gmail Inbound EML",
+                            description=f"Automated Gmail mailbox copy for {case_dict['caseId']}"
+                        )
+                    except Exception:
+                        pass
+
+                    # 3-State Classification (Spam, Genuine, Review Required)
+                    folder, display_verdict, reason = GmailService.classify_email_verdict(
+                        risk_score=case_dict["riskScore"],
+                        verdict=case_dict["verdict"],
+                        auth_summary=case_dict["auth"],
+                        signals=case_dict["signals"]
+                    )
+
+                    if folder == "spam":
+                        spam_count += 1
+                    elif folder == "genuine":
+                        genuine_count += 1
+                    else:
+                        review_count += 1
+
+                    # Create Synced Message Record
+                    synced_msg = GmailSyncedMessageModel(
+                        id=f"gmsg_{gmail_msg_id}",
+                        gmail_message_id=gmail_msg_id,
+                        gmail_thread_id=msg_json.get("threadId"),
+                        account_id=account.id,
+                        user_id=account.user_id,
+                        case_id=case_dict["caseId"],
+                        sender=case_dict["from"],
+                        recipient=case_dict.get("email"),
+                        subject=case_dict["subject"],
+                        date=case_dict["date"],
+                        received_timestamp=datetime.utcnow(),
+                        snippet=msg_json.get("snippet", ""),
+                        raw_headers=case_dict.get("rawHeaders", ""),
+                        body_plain=mime_info["body_plain"],
+                        body_html=mime_info["body_html"],
+                        attachments_json=mime_info["attachments"],
+                        folder=folder,
+                        risk_score=case_dict["riskScore"],
+                        verdict=display_verdict,
+                        classification_reason=reason,
+                        auth_summary=case_dict["auth"],
+                        threat_indicators=case_dict["threatIntel"],
+                        user_override=False
+                    )
+                    db.add(synced_msg)
+                    imported += 1
+
+                # Update Account State
+                account.total_messages_synced += imported
+                account.last_sync_time = datetime.utcnow()
+                account.sync_status = "idle"
+                account.error_message = None
+
+                # Log sync history
+                sync_log = GmailSyncLogModel(
+                    account_id=account.id,
+                    user_id=account.user_id,
+                    sync_type=sync_type,
+                    status="success",
+                    messages_imported=imported,
+                    spam_count=spam_count,
+                    genuine_count=genuine_count,
+                    review_count=review_count,
+                    details=f"Sync completed. Imported {imported} new emails. (Spam: {spam_count}, Genuine: {genuine_count}, Review: {review_count})",
+                    started_at=start_time,
+                    completed_at=datetime.utcnow()
+                )
+                db.add(sync_log)
+
+                # Audit Log
+                db.add(AuditLogModel(
+                    action="GMAIL_SYNC_COMPLETED",
+                    resource_type="GMAIL_ACCOUNT",
+                    resource_id=account.email,
+                    metadata_json={
+                        "imported": imported,
+                        "spam": spam_count,
+                        "genuine": genuine_count,
+                        "review": review_count
+                    }
+                ))
+
+                db.commit()
+                return {
+                    "success": True,
+                    "imported": imported,
+                    "spamCount": spam_count,
+                    "genuineCount": genuine_count,
+                    "reviewCount": review_count
+                }
+
+        except Exception as e:
+            account.sync_status = "error"
+            account.error_message = str(e)
+            
+            db.add(GmailSyncLogModel(
+                account_id=account.id,
+                user_id=account.user_id,
+                sync_type=sync_type,
+                status="failed",
+                messages_imported=0,
+                details=f"Synchronization failure: {str(e)}",
+                started_at=start_time,
+                completed_at=datetime.utcnow()
+            ))
+            db.commit()
+            print(f"[TRACE-X Gmail Sync Exception] {e}")
+            return {"success": False, "error": str(e), "imported": 0}
+
+def email_hash_bytes(data: bytes) -> str:
+    import hashlib
+    return hashlib.sha256(data).hexdigest()

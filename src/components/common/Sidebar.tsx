@@ -9,11 +9,13 @@ import {
   HelpCircle,
   ExternalLink,
   ChevronRight,
-  FolderLock
+  FolderLock,
+  Mail
 } from 'lucide-react';
 
 export type NavigationTab =
   | 'dashboard'
+  | 'mailbox'
   | 'analyze'
   | 'investigations'
   | 'evidence'
@@ -41,6 +43,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
       icon: LayoutDashboard,
       badge: null,
       description: 'System overview & metrics'
+    },
+    {
+      id: 'mailbox' as NavigationTab,
+      label: 'Gmail Mailbox',
+      icon: Mail,
+      badge: 'Auto Sync',
+      badgeColor: 'bg-emerald-100 text-emerald-800',
+      description: 'AI sync & spam triage'
     },
     {
       id: 'analyze' as NavigationTab,

@@ -1,0 +1,602 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import {
+  GmailStatusResponse,
+  GmailSyncedMessage,
+  GmailFolderType,
+  EmailInvestigationCase
+} from '../../types/forensics';
+import { apiClient } from '../../api/client';
+import { EmailViewerModal } from './EmailViewerModal';
+import { RiskBadge } from '../common/RiskBadge';
+import {
+  Inbox,
+  Mail,
+  ShieldCheck,
+  ShieldAlert,
+  AlertTriangle,
+  RefreshCw,
+  Play,
+  Pause,
+  LogOut,
+  ExternalLink,
+  Lock,
+  Search,
+  Filter,
+  Eye,
+  CheckCircle2,
+  Paperclip,
+  Clock,
+  Layers,
+  ArrowRight,
+  Sparkles
+} from 'lucide-react';
+
+interface GmailInboxViewProps {
+  onOpenInvestigationCase?: (c: EmailInvestigationCase) => void;
+}
+
+export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigationCase }) => {
+  const [status, setStatus] = useState<GmailStatusResponse>({
+    connected: false,
+    clientIdConfigured: false,
+    account: null,
+    totalSynced: 0,
+    spamCount: 0,
+    genuineCount: 0,
+    reviewCount: 0,
+    syncStatus: 'idle',
+    lastSyncTime: null,
+    copyOnlyMode: true
+  });
+
+  const [activeFolder, setActiveFolder] = useState<GmailFolderType | 'all'>('all');
+  const [messages, setMessages] = useState<GmailSyncedMessage[]>([]);
+  const [totalCount, setTotalCount] = useState<number>(0);
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [selectedMessage, setSelectedMessage] = useState<GmailSyncedMessage | null>(null);
+  const [isViewerOpen, setIsViewerOpen] = useState<boolean>(false);
+  const [notificationMsg, setNotificationMsg] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
+
+  const showNotification = (text: string, type: 'success' | 'error' | 'info' = 'info') => {
+    setNotificationMsg({ text, type });
+    setTimeout(() => setNotificationMsg(null), 4000);
+  };
+
+  // Fetch status and messages
+  const fetchStatus = useCallback(async () => {
+    try {
+      const s = await apiClient.getGmailStatus();
+      setStatus(s);
+    } catch (err) {
+      console.warn('Failed to fetch Gmail status:', err);
+    }
+  }, []);
+
+  const fetchMessages = useCallback(async () => {
+    setIsLoading(true);
+    try {
+      const folderParam = activeFolder === 'all' ? undefined : activeFolder;
+      const res = await apiClient.getGmailMessages(folderParam, searchQuery || undefined, 50, 0);
+      setMessages(res.messages || []);
+      setTotalCount(res.total || 0);
+    } catch (err) {
+      console.warn('Failed to fetch messages:', err);
+    } finally {
+      setIsLoading(false);
+    }
+  }, [activeFolder, searchQuery]);
+
+  useEffect(() => {
+    fetchStatus();
+    fetchMessages();
+  }, [fetchStatus, fetchMessages]);
+
+  // Connect Gmail: Redirect to OAuth URL
+  const handleConnectGmail = async () => {
+    try {
+      const connectData = await apiClient.getGmailConnectUrl();
+      if (connectData?.authUrl) {
+        window.location.href = connectData.authUrl;
+      } else {
+        showNotification('Google OAuth credentials not configured on backend. Please configure GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET.', 'error');
+      }
+    } catch (err) {
+      showNotification('Could not initiate Google OAuth connection.', 'error');
+    }
+  };
+
+  // Trigger manual sync
+  const handleSyncNow = async () => {
+    if (isSyncing) return;
+    setIsSyncing(true);
+    showNotification('Synchronizing messages from Gmail in Copy-Only Mode...', 'info');
+    try {
+      const res = await apiClient.syncGmailNow(15);
+      if (res.success) {
+        showNotification(
+          `Sync complete: ${res.importedCount ?? 0} new emails analyzed. (${res.spamCount ?? 0} spam, ${res.genuineCount ?? 0} genuine, ${res.reviewCount ?? 0} review)`,
+          'success'
+        );
+      } else {
+        showNotification(res.message || 'Gmail sync finished with warnings.', 'error');
+      }
+      await fetchStatus();
+      await fetchMessages();
+    } catch (err) {
+      showNotification('Sync operation encountered an error.', 'error');
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  // Pause / Resume
+  const handleTogglePause = async () => {
+    try {
+      if (status.syncStatus === 'paused') {
+        const res = await apiClient.resumeGmailSync();
+        if (res.success) {
+          showNotification('Gmail synchronization resumed.', 'success');
+        }
+      } else {
+        const res = await apiClient.pauseGmailSync();
+        if (res.success) {
+          showNotification('Gmail synchronization paused.', 'info');
+        }
+      }
+      await fetchStatus();
+    } catch {
+      showNotification('Failed to toggle sync status.', 'error');
+    }
+  };
+
+  // Disconnect
+  const handleDisconnect = async () => {
+    if (!window.confirm('Disconnect this Gmail account from TRACE-X? Original emails in Gmail will remain intact.')) return;
+    try {
+      const res = await apiClient.disconnectGmail();
+      if (res.success) {
+        showNotification('Gmail account disconnected.', 'success');
+        await fetchStatus();
+        await fetchMessages();
+      }
+    } catch {
+      showNotification('Failed to disconnect Gmail account.', 'error');
+    }
+  };
+
+  // Open email viewer
+  const handleOpenEmail = async (msg: GmailSyncedMessage) => {
+    try {
+      const detail = await apiClient.getGmailMessageDetail(msg.id);
+      setSelectedMessage(detail || msg);
+    } catch {
+      setSelectedMessage(msg);
+    }
+    setIsViewerOpen(true);
+  };
+
+  // Reclassify
+  const handleReclassify = async (messageId: string, folder: GmailFolderType, notes?: string) => {
+    const res = await apiClient.reclassifyGmailMessage(messageId, folder, notes);
+    if (res.success) {
+      // Update local state
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === messageId
+            ? { ...m, folder, userOverride: true, correctionNotes: notes }
+            : m
+        )
+      );
+      if (selectedMessage && selectedMessage.id === messageId) {
+        setSelectedMessage({
+          ...selectedMessage,
+          folder,
+          userOverride: true,
+          correctionNotes: notes
+        });
+      }
+      await fetchStatus();
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Toast Notification */}
+      {notificationMsg && (
+        <div
+          className={`p-4 rounded-xl border text-sm font-semibold flex items-center justify-between shadow-lg transition-all animate-in slide-in-from-top-2 ${
+            notificationMsg.type === 'success'
+              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+              : notificationMsg.type === 'error'
+              ? 'bg-red-50 text-red-800 border-red-200'
+              : 'bg-blue-50 text-blue-800 border-blue-200'
+          }`}
+        >
+          <span>{notificationMsg.text}</span>
+          <button
+            onClick={() => setNotificationMsg(null)}
+            className="text-slate-400 hover:text-slate-700 ml-4 font-bold"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      {/* Connection & Header Bar */}
+      <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 animate-pulse" />
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 font-mono">
+                TRACE-X Automatic Gmail Ingestion Engine
+              </span>
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200">
+                <Lock className="w-3 h-3" />
+                <span>Strict Copy-Only Mode</span>
+              </span>
+            </div>
+
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
+              Synchronized Gmail Mailbox
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-500 max-w-2xl">
+              Real-time mirror and AI threat classification of incoming user emails. Live Gmail messages,
+              labels, and trash remain completely untouched.
+            </p>
+          </div>
+
+          {/* Action buttons / Account status */}
+          <div className="flex flex-wrap items-center gap-3">
+            {status.connected && status.account ? (
+              <div className="flex items-center gap-2 flex-wrap">
+                <div className="px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+                  <span className="text-slate-500 block text-[10px] uppercase font-bold">Connected Inbox</span>
+                  <span className="font-mono font-bold text-slate-800">{status.account.email}</span>
+                </div>
+
+                <button
+                  onClick={handleSyncNow}
+                  disabled={isSyncing || status.syncStatus === 'paused'}
+                  className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs sm:text-sm font-bold text-white shadow-lg shadow-blue-600/20 hover:bg-blue-700 transition-all cursor-pointer disabled:opacity-50"
+                  title="Pull latest messages from Gmail"
+                >
+                  <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
+                  <span>{isSyncing ? 'Syncing...' : 'Sync Now'}</span>
+                </button>
+
+                <button
+                  onClick={handleTogglePause}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl border text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                    status.syncStatus === 'paused'
+                      ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                  title={status.syncStatus === 'paused' ? 'Resume synchronization' : 'Pause synchronization'}
+                >
+                  {status.syncStatus === 'paused' ? (
+                    <>
+                      <Play className="w-4 h-4 text-emerald-600" />
+                      <span>Resume</span>
+                    </>
+                  ) : (
+                    <>
+                      <Pause className="w-4 h-4 text-amber-600" />
+                      <span>Pause</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  onClick={handleDisconnect}
+                  className="p-2.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-xl border border-slate-200 transition-colors cursor-pointer"
+                  title="Disconnect Gmail Account"
+                >
+                  <LogOut className="w-4 h-4" />
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={handleConnectGmail}
+                className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 px-5 py-3 text-sm font-bold text-white shadow-lg shadow-blue-600/20 hover:from-blue-700 hover:to-indigo-700 transition-all hover:scale-[1.01] cursor-pointer"
+              >
+                <Mail className="w-4 h-4" />
+                <span>Connect Gmail via Google OAuth</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Not connected notice banner */}
+        {!status.connected && (
+          <div className="mt-6 p-4 rounded-xl bg-amber-50/70 border border-amber-200/80 flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="text-xs sm:text-sm font-bold text-amber-900">
+                Gmail Mailbox Not Connected
+              </p>
+              <p className="text-xs text-amber-700 leading-relaxed">
+                Connect your Google account with read-only permissions (<code>https://www.googleapis.com/auth/gmail.readonly</code>)
+                to automatically stream arriving emails into TRACE-X for AI phishing analysis, IP origin forensics, and automated triage.
+                TRACE-X operates in copy-only mode and will never delete, move, or modify emails in your actual Gmail inbox.
+              </p>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Metrics Cards Bar */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+        {/* Total Synced */}
+        <div
+          onClick={() => setActiveFolder('all')}
+          className={`p-4 rounded-2xl border transition-all cursor-pointer ${
+            activeFolder === 'all'
+              ? 'bg-blue-50/70 border-blue-300 ring-2 ring-blue-500/20'
+              : 'bg-white border-slate-200 hover:border-slate-300 shadow-sm'
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold uppercase text-slate-500">Total Synced</span>
+            <Inbox className="w-4 h-4 text-blue-600" />
+          </div>
+          <p className="text-2xl font-extrabold text-slate-900 mt-2">{status.totalSynced}</p>
+          <span className="text-[11px] text-slate-400 font-medium">All ingested messages</span>
+        </div>
+
+        {/* Spam / Threat Folder */}
+        <div
+          onClick={() => setActiveFolder('spam')}
+          className={`p-4 rounded-2xl border transition-all cursor-pointer ${
+            activeFolder === 'spam'
+              ? 'bg-red-50/70 border-red-300 ring-2 ring-red-500/20'
+              : 'bg-white border-slate-200 hover:border-slate-300 shadow-sm'
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold uppercase text-red-600">Spam / Threats</span>
+            <ShieldAlert className="w-4 h-4 text-red-600" />
+          </div>
+          <p className="text-2xl font-extrabold text-red-600 mt-2">{status.spamCount}</p>
+          <span className="text-[11px] text-red-500/80 font-medium">Score &ge; 60 or Malicious</span>
+        </div>
+
+        {/* Genuine Folder */}
+        <div
+          onClick={() => setActiveFolder('genuine')}
+          className={`p-4 rounded-2xl border transition-all cursor-pointer ${
+            activeFolder === 'genuine'
+              ? 'bg-emerald-50/70 border-emerald-300 ring-2 ring-emerald-500/20'
+              : 'bg-white border-slate-200 hover:border-slate-300 shadow-sm'
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold uppercase text-emerald-600">Genuine Folder</span>
+            <ShieldCheck className="w-4 h-4 text-emerald-600" />
+          </div>
+          <p className="text-2xl font-extrabold text-emerald-600 mt-2">{status.genuineCount}</p>
+          <span className="text-[11px] text-emerald-600/80 font-medium">Score &lt; 30 • Valid Auth</span>
+        </div>
+
+        {/* Review Required Queue */}
+        <div
+          onClick={() => setActiveFolder('review')}
+          className={`p-4 rounded-2xl border transition-all cursor-pointer ${
+            activeFolder === 'review'
+              ? 'bg-amber-50/70 border-amber-300 ring-2 ring-amber-500/20'
+              : 'bg-white border-slate-200 hover:border-slate-300 shadow-sm'
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold uppercase text-amber-600">Review Required</span>
+            <AlertTriangle className="w-4 h-4 text-amber-600" />
+          </div>
+          <p className="text-2xl font-extrabold text-amber-600 mt-2">{status.reviewCount}</p>
+          <span className="text-[11px] text-amber-600/80 font-medium">Score 30-59 • Suspicious</span>
+        </div>
+      </div>
+
+      {/* Filter Tabs & Search Bar */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="p-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          {/* Sub-folder selector pills */}
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
+            <button
+              onClick={() => setActiveFolder('all')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 ${
+                activeFolder === 'all'
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              }`}
+            >
+              All Messages ({status.totalSynced})
+            </button>
+
+            <button
+              onClick={() => setActiveFolder('spam')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 flex items-center gap-1.5 ${
+                activeFolder === 'spam'
+                  ? 'bg-red-600 text-white'
+                  : 'bg-red-50 text-red-700 hover:bg-red-100'
+              }`}
+            >
+              <ShieldAlert className="w-3.5 h-3.5" />
+              <span>Spam / Threats ({status.spamCount})</span>
+            </button>
+
+            <button
+              onClick={() => setActiveFolder('genuine')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 flex items-center gap-1.5 ${
+                activeFolder === 'genuine'
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>Genuine ({status.genuineCount})</span>
+            </button>
+
+            <button
+              onClick={() => setActiveFolder('review')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 flex items-center gap-1.5 ${
+                activeFolder === 'review'
+                  ? 'bg-amber-600 text-white'
+                  : 'bg-amber-50 text-amber-800 hover:bg-amber-100'
+              }`}
+            >
+              <AlertTriangle className="w-3.5 h-3.5" />
+              <span>Review Required ({status.reviewCount})</span>
+            </button>
+          </div>
+
+          {/* Search Input */}
+          <div className="relative w-full sm:w-72">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search sender, subject..."
+              className="w-full pl-9 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500 bg-slate-50"
+            />
+          </div>
+        </div>
+
+        {/* Message List Table */}
+        {isLoading ? (
+          <div className="p-12 text-center text-slate-500 flex flex-col items-center justify-center">
+            <RefreshCw className="w-6 h-6 animate-spin text-blue-600 mb-2" />
+            <p className="text-xs font-semibold">Loading synchronized messages...</p>
+          </div>
+        ) : messages.length === 0 ? (
+          <div className="p-12 text-center text-slate-400 flex flex-col items-center justify-center">
+            <Mail className="w-10 h-10 text-slate-300 mb-3" />
+            <p className="text-sm font-bold text-slate-600">No messages in this folder</p>
+            <p className="text-xs text-slate-400 mt-1 max-w-sm">
+              {status.connected
+                ? 'Click "Sync Now" above to retrieve latest incoming messages from your connected Gmail inbox.'
+                : 'Connect your Gmail account using the button above to begin automatic synchronization.'}
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50/80 text-slate-500 uppercase font-mono text-[10px] tracking-wider border-b border-slate-200">
+                  <th className="py-3 px-4">Verdict & Risk</th>
+                  <th className="py-3 px-4">Sender</th>
+                  <th className="py-3 px-4">Subject & Snippet</th>
+                  <th className="py-3 px-4">Folder</th>
+                  <th className="py-3 px-4">Received</th>
+                  <th className="py-3 px-4 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {messages.map((msg) => (
+                  <tr
+                    key={msg.id}
+                    className="hover:bg-slate-50/70 transition-colors group cursor-pointer"
+                    onClick={() => handleOpenEmail(msg)}
+                  >
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <div className="flex items-center gap-2">
+                        <RiskBadge verdict={msg.verdict} size="sm" />
+                        <span
+                          className={`font-mono font-bold text-xs ${
+                            msg.riskScore >= 70
+                              ? 'text-red-600'
+                              : msg.riskScore >= 40
+                              ? 'text-amber-600'
+                              : 'text-emerald-600'
+                          }`}
+                        >
+                          {msg.riskScore}
+                        </span>
+                      </div>
+                    </td>
+
+                    <td className="py-3 px-4 font-medium text-slate-800 max-w-[180px] truncate">
+                      <span title={msg.sender}>{msg.sender}</span>
+                    </td>
+
+                    <td className="py-3 px-4 max-w-[320px]">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-semibold text-slate-900 truncate">
+                          {msg.subject || '(No Subject)'}
+                        </span>
+                        {msg.hasAttachments && (
+                          <span title="Has attachments">
+                            <Paperclip className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                        {msg.snippet || '(No snippet available)'}
+                      </p>
+                    </td>
+
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider ${
+                          msg.folder === 'spam'
+                            ? 'bg-red-50 text-red-700 border border-red-200'
+                            : msg.folder === 'genuine'
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : 'bg-amber-50 text-amber-700 border border-amber-200'
+                        }`}
+                      >
+                        {msg.folder}
+                      </span>
+                    </td>
+
+                    <td className="py-3 px-4 whitespace-nowrap text-slate-500 text-[11px]">
+                      {msg.receivedTimestamp
+                        ? new Date(msg.receivedTimestamp).toLocaleDateString() +
+                          ' ' +
+                          new Date(msg.receivedTimestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                        : msg.dateStr || 'Recent'}
+                    </td>
+
+                    <td className="py-3 px-4 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                      <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          onClick={() => handleOpenEmail(msg)}
+                          className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs transition-colors cursor-pointer inline-flex items-center gap-1"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>View</span>
+                        </button>
+
+                        {msg.caseData && onOpenInvestigationCase && (
+                          <button
+                            onClick={() => onOpenInvestigationCase(msg.caseData!)}
+                            className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold text-xs transition-colors cursor-pointer inline-flex items-center gap-1"
+                            title="Open full forensic case"
+                          >
+                            <span>Dossier</span>
+                            <ArrowRight className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Email Viewer Modal */}
+      <EmailViewerModal
+        message={selectedMessage}
+        isOpen={isViewerOpen}
+        onClose={() => setIsViewerOpen(false)}
+        onReclassify={handleReclassify}
+        onOpenCase={onOpenInvestigationCase}
+      />
+    </div>
+  );
+};

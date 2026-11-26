@@ -7,7 +7,8 @@ from . import (
     evidence,
     reports,
     ai_assistant,
-    chat
+    chat,
+    gmail
 )
 
 __all__ = [
@@ -19,5 +20,6 @@ __all__ = [
     "evidence",
     "reports",
     "ai_assistant",
-    "chat"
+    "chat",
+    "gmail"
 ]

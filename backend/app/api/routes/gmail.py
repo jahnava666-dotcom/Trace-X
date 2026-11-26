@@ -1,0 +1,418 @@
+import secrets
+from datetime import datetime, timedelta
+from typing import Optional, List
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import RedirectResponse, JSONResponse
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+from sqlalchemy import desc
+
+from ...db.session import get_db
+from ...core.config import settings
+from ...core.encryption import encrypt_token, decrypt_token
+from ...models.gmail import GmailAccountModel, GmailSyncedMessageModel, GmailSyncLogModel
+from ...models.case import CaseModel
+from ...models.audit import AuditLogModel
+from ...services.gmail_service import GmailService
+
+router = APIRouter(prefix="/gmail", tags=["Gmail Integration"])
+
+class ReclassifyRequest(BaseModel):
+    newFolder: str  # 'spam' | 'genuine' | 'review'
+    notes: Optional[str] = None
+
+class ManualSyncRequest(BaseModel):
+    maxMessages: Optional[int] = 15
+
+@router.get("/connect")
+def get_gmail_connect_url(
+    state: Optional[str] = None,
+    db: Session = Depends(get_db)
+):
+    """
+    Generate Google OAuth 2.0 authorization URL for Gmail read-only mailbox synchronization.
+    Requires minimum permissions: gmail.readonly and userinfo.email.
+    """
+    oauth_state = state or secrets.token_urlsafe(16)
+    auth_url = GmailService.get_oauth_authorization_url(oauth_state)
+    client_id_configured = bool(settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET)
+
+    return {
+        "authUrl": auth_url,
+        "state": oauth_state,
+        "clientIdConfigured": client_id_configured,
+        "redirectUri": settings.GOOGLE_REDIRECT_URI,
+        "scope": "https://www.googleapis.com/auth/gmail.readonly",
+        "copyOnlyMode": True,
+        "privacyNotice": (
+            "TRACE-X operates strictly in COPY-ONLY mode. It reads email copies for security analysis "
+            "and never deletes, moves, or alters messages in your real Gmail mailbox."
+        )
+    }
+
+@router.get("/oauth/callback")
+async def gmail_oauth_callback(
+    code: Optional[str] = Query(None),
+    state: Optional[str] = Query(None),
+    error: Optional[str] = Query(None),
+    db: Session = Depends(get_db)
+):
+    """
+    Handle Google OAuth 2.0 redirect callback.
+    Exchanges code for tokens, encrypts credentials, stores account, and starts initial sync.
+    """
+    if error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Google OAuth consent denied or failed: {error}"
+        )
+    if not code:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Missing OAuth authorization code."
+        )
+
+    try:
+        token_data = await GmailService.exchange_code_for_tokens(code)
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to exchange Google OAuth authorization code: {str(e)}"
+        )
+
+    access_token = token_data.get("access_token")
+    refresh_token = token_data.get("refresh_token")
+    expires_in = token_data.get("expires_in", 3600)
+
+    try:
+        profile = await GmailService.fetch_gmail_profile(access_token)
+        email_address = profile.get("emailAddress", "unknown@gmail.com")
+        history_id = profile.get("historyId")
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to fetch Gmail account profile: {str(e)}"
+        )
+
+    # Upsert GmailAccountModel
+    account = db.query(GmailAccountModel).filter(GmailAccountModel.email == email_address).first()
+    now = datetime.utcnow()
+    token_expiry = now + timedelta(seconds=expires_in)
+
+    if not account:
+        account = GmailAccountModel(
+            user_id="analyst-default",
+            email=email_address,
+            encrypted_access_token=encrypt_token(access_token),
+            encrypted_refresh_token=encrypt_token(refresh_token) if refresh_token else None,
+            token_expiry=token_expiry,
+            scope="https://www.googleapis.com/auth/gmail.readonly",
+            is_active=True,
+            sync_status="idle",
+            last_history_id=history_id
+        )
+        db.add(account)
+    else:
+        account.is_active = True
+        account.sync_status = "idle"
+        account.encrypted_access_token = encrypt_token(access_token)
+        if refresh_token:
+            account.encrypted_refresh_token = encrypt_token(refresh_token)
+        account.token_expiry = token_expiry
+        if history_id:
+            account.last_history_id = history_id
+
+    # Record Audit Log
+    db.add(AuditLogModel(
+        action="GMAIL_ACCOUNT_CONNECTED",
+        resource_type="GMAIL_ACCOUNT",
+        resource_id=email_address,
+        metadata_json={"email": email_address, "scope": account.scope}
+    ))
+    db.commit()
+    db.refresh(account)
+
+    # Trigger Initial Sync in background/synchronously for initial 10 messages
+    try:
+        await GmailService.sync_account_messages(account, db, max_messages=10, sync_type="initial")
+    except Exception as e:
+        print(f"[TRACE-X Gmail Initial Sync Warning] {e}")
+
+    # Redirect to Frontend Mailbox tab
+    return RedirectResponse(url="http://localhost:5173/?tab=mailbox&connected=true")
+
+@router.get("/status")
+def get_gmail_status(
+    db: Session = Depends(get_db)
+):
+    """
+    Get the active Gmail account connection status and live mailbox telemetry.
+    """
+    account = db.query(GmailAccountModel).filter(GmailAccountModel.is_active == True).order_by(desc(GmailAccountModel.updated_at)).first()
+    client_id_configured = bool(settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET)
+
+    if not account:
+        return {
+            "connected": False,
+            "clientIdConfigured": client_id_configured,
+            "account": None,
+            "totalSynced": 0,
+            "spamCount": 0,
+            "genuineCount": 0,
+            "reviewCount": 0,
+            "syncStatus": "idle",
+            "lastSyncTime": None,
+            "copyOnlyMode": True
+        }
+
+    total_synced = db.query(GmailSyncedMessageModel).filter(GmailSyncedMessageModel.account_id == account.id).count()
+    spam_count = db.query(GmailSyncedMessageModel).filter(
+        GmailSyncedMessageModel.account_id == account.id,
+        GmailSyncedMessageModel.folder == "spam"
+    ).count()
+    genuine_count = db.query(GmailSyncedMessageModel).filter(
+        GmailSyncedMessageModel.account_id == account.id,
+        GmailSyncedMessageModel.folder == "genuine"
+    ).count()
+    review_count = db.query(GmailSyncedMessageModel).filter(
+        GmailSyncedMessageModel.account_id == account.id,
+        GmailSyncedMessageModel.folder == "review"
+    ).count()
+
+    return {
+        "connected": True,
+        "clientIdConfigured": client_id_configured,
+        "account": account.to_dict(include_tokens=False),
+        "totalSynced": total_synced,
+        "spamCount": spam_count,
+        "genuineCount": genuine_count,
+        "reviewCount": review_count,
+        "syncStatus": account.sync_status,
+        "lastSyncTime": account.last_sync_time.isoformat() if account.last_sync_time else None,
+        "copyOnlyMode": True
+    }
+
+@router.post("/sync")
+async def trigger_manual_sync(
+    payload: Optional[ManualSyncRequest] = None,
+    db: Session = Depends(get_db)
+):
+    """
+    Trigger immediate synchronization of new emails from connected Gmail account.
+    Operates in COPY-ONLY mode.
+    """
+    account = db.query(GmailAccountModel).filter(GmailAccountModel.is_active == True).order_by(desc(GmailAccountModel.updated_at)).first()
+    if not account:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No active Gmail account connected. Connect a Gmail account first."
+        )
+
+    if account.sync_status == "paused":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Synchronization is currently paused. Resume synchronization before running sync."
+        )
+
+    max_msgs = payload.maxMessages if payload and payload.maxMessages else 15
+    res = await GmailService.sync_account_messages(account, db, max_messages=max_msgs, sync_type="manual")
+    return res
+
+@router.post("/pause")
+def pause_gmail_sync(db: Session = Depends(get_db)):
+    """Pause automatic synchronization for the active Gmail account."""
+    account = db.query(GmailAccountModel).filter(GmailAccountModel.is_active == True).first()
+    if not account:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No connected Gmail account found.")
+    
+    account.sync_status = "paused"
+    db.commit()
+    return {"success": True, "status": "paused", "message": "Gmail synchronization paused."}
+
+@router.post("/resume")
+def resume_gmail_sync(db: Session = Depends(get_db)):
+    """Resume automatic synchronization for the active Gmail account."""
+    account = db.query(GmailAccountModel).filter(GmailAccountModel.is_active == True).first()
+    if not account:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No connected Gmail account found.")
+    
+    account.sync_status = "idle"
+    db.commit()
+    return {"success": True, "status": "idle", "message": "Gmail synchronization resumed."}
+
+@router.post("/disconnect")
+def disconnect_gmail_account(db: Session = Depends(get_db)):
+    """
+    Disconnect connected Gmail account and remove stored OAuth credentials.
+    Original emails in Gmail remain intact.
+    """
+    account = db.query(GmailAccountModel).filter(GmailAccountModel.is_active == True).first()
+    if not account:
+        return {"success": True, "message": "No active Gmail account was connected."}
+
+    email_addr = account.email
+    account.is_active = False
+    account.encrypted_access_token = ""
+    account.encrypted_refresh_token = None
+    account.sync_status = "idle"
+
+    db.add(AuditLogModel(
+        action="GMAIL_ACCOUNT_DISCONNECTED",
+        resource_type="GMAIL_ACCOUNT",
+        resource_id=email_addr
+    ))
+    db.commit()
+    return {"success": True, "message": f"Gmail account '{email_addr}' successfully disconnected."}
+
+@router.get("/messages")
+def list_synced_messages(
+    folder: Optional[str] = Query(None, description="Filter by 'spam' | 'genuine' | 'review'"),
+    search: Optional[str] = Query(None, description="Search sender, subject, snippet"),
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db)
+):
+    """
+    List synchronized Gmail messages filtered by folder (Spam, Genuine, Review Required)
+    with optional text search and pagination.
+    """
+    query = db.query(GmailSyncedMessageModel)
+
+    if folder and folder in ("spam", "genuine", "review"):
+        query = query.filter(GmailSyncedMessageModel.folder == folder)
+
+    if search and search.strip():
+        s = f"%{search.strip()}%"
+        query = query.filter(
+            (GmailSyncedMessageModel.subject.ilike(s)) |
+            (GmailSyncedMessageModel.sender.ilike(s)) |
+            (GmailSyncedMessageModel.snippet.ilike(s))
+        )
+
+    total = query.count()
+    messages = query.order_by(desc(GmailSyncedMessageModel.received_timestamp)).offset(offset).limit(limit).all()
+
+    return {
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "messages": [m.to_dict() for m in messages]
+    }
+
+@router.get("/folders/spam")
+def get_spam_folder(
+    search: Optional[str] = None,
+    limit: int = Query(50, ge=1, le=100),
+    db: Session = Depends(get_db)
+):
+    """Retrieve messages classified into the TRACE-X Spam/Threat folder."""
+    return list_synced_messages(folder="spam", search=search, limit=limit, offset=0, db=db)
+
+@router.get("/folders/genuine")
+def get_genuine_folder(
+    search: Optional[str] = None,
+    limit: int = Query(50, ge=1, le=100),
+    db: Session = Depends(get_db)
+):
+    """Retrieve messages classified into the TRACE-X Genuine folder."""
+    return list_synced_messages(folder="genuine", search=search, limit=limit, offset=0, db=db)
+
+@router.get("/folders/review")
+def get_review_folder(
+    search: Optional[str] = None,
+    limit: int = Query(50, ge=1, le=100),
+    db: Session = Depends(get_db)
+):
+    """Retrieve messages placed in the TRACE-X Review Required queue."""
+    return list_synced_messages(folder="review", search=search, limit=limit, offset=0, db=db)
+
+@router.get("/messages/{message_id}")
+def get_synced_message_detail(
+    message_id: str,
+    db: Session = Depends(get_db)
+):
+    """
+    Retrieve full email viewer details for a synchronized Gmail message,
+    including sanitized HTML, plain text, extracted headers, and linked investigation case.
+    """
+    msg = db.query(GmailSyncedMessageModel).filter(
+        (GmailSyncedMessageModel.id == message_id) |
+        (GmailSyncedMessageModel.gmail_message_id == message_id)
+    ).first()
+
+    if not msg:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Synchronized Gmail message '{message_id}' not found."
+        )
+
+    # Fetch corresponding investigation case if linked
+    case_data = None
+    if msg.case_id:
+        case = db.query(CaseModel).filter(CaseModel.case_id == msg.case_id).first()
+        if case:
+            case_data = case.to_dict()
+
+    result = msg.to_dict()
+    result["caseData"] = case_data
+    return result
+
+@router.post("/messages/{message_id}/reclassify")
+def reclassify_synced_message(
+    message_id: str,
+    payload: ReclassifyRequest,
+    db: Session = Depends(get_db)
+):
+    """
+    Allow security analysts to manually correct an email classification (e.g. move to Genuine or Spam).
+    Records audit entry and leaves original Gmail inbox untouched.
+    """
+    valid_folders = {"spam", "genuine", "review"}
+    if payload.newFolder not in valid_folders:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid folder '{payload.newFolder}'. Must be one of: {', '.join(valid_folders)}"
+        )
+
+    msg = db.query(GmailSyncedMessageModel).filter(
+        (GmailSyncedMessageModel.id == message_id) |
+        (GmailSyncedMessageModel.gmail_message_id == message_id)
+    ).first()
+
+    if not msg:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found.")
+
+    old_folder = msg.folder
+    msg.folder = payload.newFolder
+    msg.user_override = True
+    msg.user_corrected_folder = payload.newFolder
+    msg.correction_notes = payload.notes or f"Manually reassigned from {old_folder} to {payload.newFolder}"
+
+    db.add(AuditLogModel(
+        action="GMAIL_MESSAGE_RECLASSIFIED",
+        resource_type="GMAIL_MESSAGE",
+        resource_id=msg.gmail_message_id,
+        metadata_json={
+            "oldFolder": old_folder,
+            "newFolder": payload.newFolder,
+            "notes": payload.notes
+        }
+    ))
+    db.commit()
+    db.refresh(msg)
+    return {
+        "success": True,
+        "messageId": msg.id,
+        "folder": msg.folder,
+        "userOverride": msg.user_override,
+        "notes": msg.correction_notes
+    }
+
+@router.get("/sync-history")
+def get_sync_history(
+    limit: int = Query(20, ge=1, le=50),
+    db: Session = Depends(get_db)
+):
+    """Retrieve history logs of Gmail sync operations."""
+    logs = db.query(GmailSyncLogModel).order_by(desc(GmailSyncLogModel.started_at)).limit(limit).all()
+    return [log.to_dict() for log in logs]

@@ -367,3 +367,88 @@ export interface GeneratedReport {
   format: 'PDF' | 'JSON' | 'STIX 2.1';
   summary: string;
 }
+
+export type GmailFolderType = 'spam' | 'genuine' | 'review';
+
+export interface GmailAccount {
+  id: string;
+  userId?: string;
+  email: string;
+  scope: string;
+  isActive: boolean;
+  syncStatus: 'idle' | 'syncing' | 'paused' | 'error';
+  lastSyncTime?: string | null;
+  lastHistoryId?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface GmailAttachmentInfo {
+  filename: string;
+  mimeType: string;
+  size: number;
+  sha256?: string;
+  attachmentId?: string;
+}
+
+export interface GmailSyncedMessage {
+  id: string;
+  gmailMessageId: string;
+  threadId?: string;
+  sender: string;
+  recipient?: string;
+  subject: string;
+  snippet?: string;
+  dateStr?: string;
+  receivedTimestamp?: string;
+  folder: GmailFolderType;
+  riskScore: number;
+  verdict: ThreatVerdict;
+  hasAttachments: boolean;
+  attachments?: GmailAttachmentInfo[];
+  caseId?: string | null;
+  userOverride?: boolean;
+  userCorrectedFolder?: GmailFolderType | null;
+  correctionNotes?: string | null;
+  sanitizedHtml?: string;
+  bodyPlain?: string;
+  rawHeaders?: string;
+  caseData?: EmailInvestigationCase | null;
+}
+
+export interface GmailStatusResponse {
+  connected: boolean;
+  clientIdConfigured: boolean;
+  account: GmailAccount | null;
+  totalSynced: number;
+  spamCount: number;
+  genuineCount: number;
+  reviewCount: number;
+  syncStatus: 'idle' | 'syncing' | 'paused' | 'error';
+  lastSyncTime: string | null;
+  copyOnlyMode: boolean;
+}
+
+export interface GmailConnectResponse {
+  authUrl: string;
+  state: string;
+  clientIdConfigured: boolean;
+  redirectUri: string;
+  scope: string;
+  copyOnlyMode: boolean;
+  privacyNotice: string;
+}
+
+export interface GmailSyncLog {
+  id: string;
+  syncType: string;
+  status: string;
+  messagesFound: number;
+  messagesImported: number;
+  spamCount: number;
+  genuineCount: number;
+  reviewCount: number;
+  errorDetail?: string;
+  startedAt: string;
+  completedAt?: string;
+}

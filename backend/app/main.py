@@ -14,7 +14,8 @@ from .api.routes import (
     evidence,
     reports,
     ai_assistant,
-    chat
+    chat,
+    gmail
 )
 
 @asynccontextmanager
@@ -63,6 +64,7 @@ app.include_router(evidence.router, prefix=settings.API_V1_PREFIX)
 app.include_router(reports.router, prefix=settings.API_V1_PREFIX)
 app.include_router(ai_assistant.router, prefix=settings.API_V1_PREFIX)
 app.include_router(chat.router, prefix=settings.API_V1_PREFIX)
+app.include_router(gmail.router, prefix=settings.API_V1_PREFIX)
 
 @app.get("/")
 def root():

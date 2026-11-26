@@ -72,6 +72,15 @@ class Settings:
     OLLAMA_BASE_URL: str = os.getenv("OLLAMA_BASE_URL", "")
     OLLAMA_MODEL: str = os.getenv("OLLAMA_MODEL", "llama3")
 
+    # Google OAuth & Gmail API Integration
+    GOOGLE_CLIENT_ID: str = os.getenv("GOOGLE_CLIENT_ID", "")
+    GOOGLE_CLIENT_SECRET: str = os.getenv("GOOGLE_CLIENT_SECRET", "")
+    GOOGLE_REDIRECT_URI: str = os.getenv("GOOGLE_REDIRECT_URI", "http://localhost:5173/auth/callback/google")
+    GMAIL_PUBSUB_TOPIC: str = os.getenv("GMAIL_PUBSUB_TOPIC", "")
+    GMAIL_TOKEN_ENCRYPTION_KEY: str = os.getenv("GMAIL_TOKEN_ENCRYPTION_KEY", "tracex-secret-key-32-chars-aes")
+    GMAIL_AUTO_SYNC_INTERVAL_SECONDS: int = int(os.getenv("GMAIL_AUTO_SYNC_INTERVAL_SECONDS", "300"))
+    GMAIL_DEFAULT_SYNC_HOURS: int = int(os.getenv("GMAIL_DEFAULT_SYNC_HOURS", "48"))
+
     def get_active_provider_name(self) -> Optional[str]:
         """Return the identifier of the primary configured AI provider, or None."""
         if self.AI_PROVIDER_OVERRIDE:

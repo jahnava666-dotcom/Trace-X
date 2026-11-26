@@ -1,5 +1,17 @@
 import { CASE_1024, RECENT_INVESTIGATIONS, MOCK_REPORTS, AI_PRESET_RESPONSES } from '../data/mockData';
-import { EmailInvestigationCase, GeneratedReport, ThreatIntelligenceIndicator, IpGeolocationResult, EmailIpExtractionResponse } from '../types/forensics';
+import {
+  EmailInvestigationCase,
+  GeneratedReport,
+  ThreatIntelligenceIndicator,
+  IpGeolocationResult,
+  EmailIpExtractionResponse,
+  GmailFolderType,
+  GmailAccount,
+  GmailSyncedMessage,
+  GmailStatusResponse,
+  GmailConnectResponse,
+  GmailSyncLog
+} from '../types/forensics';
 import { EvidenceItem, VerificationResult } from '../services/evidenceService';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
@@ -612,6 +624,179 @@ export const apiClient = {
       case_data: caseData
     });
     return chatFallback.answer || chatFallback.response;
+  },
+
+  // -------------------------------------------------------------
+  // TRACE-X Automatic Gmail Integration & Real-Time Sync API
+  // -------------------------------------------------------------
+
+  // GET /api/gmail/status
+  getGmailStatus: async (): Promise<GmailStatusResponse> => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/gmail/status`);
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch (err) {
+      console.warn('[TRACE-X] Error fetching Gmail status:', err);
+    }
+    return {
+      connected: false,
+      clientIdConfigured: false,
+      account: null,
+      totalSynced: 0,
+      spamCount: 0,
+      genuineCount: 0,
+      reviewCount: 0,
+      syncStatus: 'idle',
+      lastSyncTime: null,
+      copyOnlyMode: true
+    };
+  },
+
+  // GET /api/gmail/connect
+  getGmailConnectUrl: async (state?: string): Promise<GmailConnectResponse | null> => {
+    try {
+      const qs = state ? `?state=${encodeURIComponent(state)}` : '';
+      const res = await fetch(`${API_BASE_URL}/api/gmail/connect${qs}`);
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch (err) {
+      console.warn('[TRACE-X] Error fetching Gmail connect URL:', err);
+    }
+    return null;
+  },
+
+  // POST /api/gmail/sync
+  syncGmailNow: async (maxMessages: number = 15): Promise<{
+    success: boolean;
+    syncType?: string;
+    messagesFound?: number;
+    importedCount?: number;
+    spamCount?: number;
+    genuineCount?: number;
+    reviewCount?: number;
+    message?: string;
+  }> => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/gmail/sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ maxMessages })
+      });
+      if (res.ok) {
+        return await res.json();
+      }
+      const errData = await res.json().catch(() => ({}));
+      return {
+        success: false,
+        message: errData.detail || 'Gmail synchronization failed'
+      };
+    } catch (err) {
+      return {
+        success: false,
+        message: err instanceof Error ? err.message : 'Network error during sync'
+      };
+    }
+  },
+
+  // POST /api/gmail/pause
+  pauseGmailSync: async (): Promise<{ success: boolean; status?: string; message?: string }> => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/gmail/pause`, { method: 'POST' });
+      return await res.json();
+    } catch (err) {
+      return { success: false, message: 'Failed to pause Gmail sync' };
+    }
+  },
+
+  // POST /api/gmail/resume
+  resumeGmailSync: async (): Promise<{ success: boolean; status?: string; message?: string }> => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/gmail/resume`, { method: 'POST' });
+      return await res.json();
+    } catch (err) {
+      return { success: false, message: 'Failed to resume Gmail sync' };
+    }
+  },
+
+  // POST /api/gmail/disconnect
+  disconnectGmail: async (): Promise<{ success: boolean; message?: string }> => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/gmail/disconnect`, { method: 'POST' });
+      return await res.json();
+    } catch (err) {
+      return { success: false, message: 'Failed to disconnect Gmail account' };
+    }
+  },
+
+  // GET /api/gmail/messages
+  getGmailMessages: async (
+    folder?: GmailFolderType,
+    search?: string,
+    limit: number = 50,
+    offset: number = 0
+  ): Promise<{ total: number; limit: number; offset: number; messages: GmailSyncedMessage[] }> => {
+    try {
+      const params = new URLSearchParams();
+      if (folder) params.append('folder', folder);
+      if (search) params.append('search', search);
+      params.append('limit', limit.toString());
+      params.append('offset', offset.toString());
+
+      const res = await fetch(`${API_BASE_URL}/api/gmail/messages?${params.toString()}`);
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch (err) {
+      console.warn('[TRACE-X] Error fetching Gmail messages:', err);
+    }
+    return { total: 0, limit, offset, messages: [] };
+  },
+
+  // GET /api/gmail/messages/{id}
+  getGmailMessageDetail: async (messageId: string): Promise<GmailSyncedMessage | null> => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/gmail/messages/${encodeURIComponent(messageId)}`);
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch (err) {
+      console.warn('[TRACE-X] Error fetching message detail:', err);
+    }
+    return null;
+  },
+
+  // POST /api/gmail/messages/{id}/reclassify
+  reclassifyGmailMessage: async (
+    messageId: string,
+    newFolder: GmailFolderType,
+    notes?: string
+  ): Promise<{ success: boolean; messageId?: string; folder?: string; userOverride?: boolean; notes?: string }> => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/gmail/messages/${encodeURIComponent(messageId)}/reclassify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ newFolder, notes })
+      });
+      return await res.json();
+    } catch (err) {
+      return { success: false };
+    }
+  },
+
+  // GET /api/gmail/sync-history
+  getGmailSyncHistory: async (limit: number = 20): Promise<GmailSyncLog[]> => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/gmail/sync-history?limit=${limit}`);
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch (err) {
+      console.warn('[TRACE-X] Error fetching sync history:', err);
+    }
+    return [];
   }
 };
 

@@ -6,6 +6,7 @@ from ..models.evidence import EvidenceModel
 from ..models.threat_intel import ThreatIndicatorModel
 from ..models.audit import AuditLogModel
 from ..models.report import ReportModel
+from ..models.gmail import GmailAccountModel, GmailSyncedMessageModel, GmailSyncLogModel
 from ..core.security import FORENSIC_INTEGRITY_DISCLAIMER
 
 # Seed data based on CASE-1024 and initial mock data
@@ -398,9 +399,9 @@ def init_db():
     
     db: Session = SessionLocal()
     try:
-        # Check if cases already exist
-        existing_cases = db.query(CaseModel).count()
-        if existing_cases == 0:
+        # Check if CASE-1024 exists, if not seed it to guarantee baseline investigation data
+        c1024 = db.query(CaseModel).filter(CaseModel.case_id == "CASE-1024").first()
+        if not c1024:
             print("[TRACE-X DB] Initializing tables with seed investigation cases...")
             
             # Add CASE-1024
@@ -409,7 +410,8 @@ def init_db():
             
             # Add secondary cases
             for sc in SECONDARY_CASES:
-                db.add(CaseModel(**sc))
+                if not db.query(CaseModel).filter(CaseModel.case_id == sc["case_id"]).first():
+                    db.add(CaseModel(**sc))
                 
             # Seed Evidence items
             ev1 = EvidenceModel(
@@ -448,21 +450,25 @@ def init_db():
                     "forensicDisclaimer": FORENSIC_INTEGRITY_DISCLAIMER
                 }
             )
-            db.add(ev1)
-            db.add(ev2)
+            # Seed Evidence items if missing
+            if not db.query(EvidenceModel).filter(EvidenceModel.id == "ev-1024-01").first():
+                db.add(ev1)
+            if not db.query(EvidenceModel).filter(EvidenceModel.id == "ev-1024-02").first():
+                db.add(ev2)
             
-            # Seed Threat Indicators
-            for ind in CASE_1024_SEED["threat_intel"]:
-                db.add(ThreatIndicatorModel(
-                    case_id="CASE-1024",
-                    indicator=ind["indicator"],
-                    indicator_type=ind["type"],
-                    reputation=ind["reputation"],
-                    details=ind["details"],
-                    confidence=ind["confidence"],
-                    first_seen=ind["firstSeen"],
-                    metadata_json={"source": "Automated Seed"}
-                ))
+            # Seed Threat Indicators if missing
+            if not db.query(ThreatIndicatorModel).filter(ThreatIndicatorModel.case_id == "CASE-1024").first():
+                for ind in CASE_1024_SEED["threat_intel"]:
+                    db.add(ThreatIndicatorModel(
+                        case_id="CASE-1024",
+                        indicator=ind["indicator"],
+                        indicator_type=ind["type"],
+                        reputation=ind["reputation"],
+                        details=ind["details"],
+                        confidence=ind["confidence"],
+                        first_seen=ind["firstSeen"],
+                        metadata_json={"source": "Automated Seed"}
+                    ))
                 
             # Seed Audit Trail
             db.add(AuditLogModel(
@@ -472,16 +478,17 @@ def init_db():
                 metadata_json={"title": CASE_1024_SEED["subject"], "verdict": CASE_1024_SEED["verdict"]}
             ))
             
-            # Seed Initial Report
-            db.add(ReportModel(
-                report_id="REP-2026-1024",
-                case_id="CASE-1024",
-                title="Forensic Dossier: CASE-1024",
-                threat_level="Critical Threat",
-                risk_score=92,
-                format="PDF",
-                summary="Automated forensic export containing header anomalies, IOCs, SPF/DKIM/DMARC breakdown, and remediation plan for CASE-1024."
-            ))
+            # Seed Initial Report if missing
+            if not db.query(ReportModel).filter(ReportModel.report_id == "REP-2026-1024").first():
+                db.add(ReportModel(
+                    report_id="REP-2026-1024",
+                    case_id="CASE-1024",
+                    title="Forensic Dossier: CASE-1024",
+                    threat_level="Critical Threat",
+                    risk_score=92,
+                    format="PDF",
+                    summary="Automated forensic export containing header anomalies, IOCs, SPF/DKIM/DMARC breakdown, and remediation plan for CASE-1024."
+                ))
             
             db.commit()
             print("[TRACE-X DB] Database seeded successfully.")

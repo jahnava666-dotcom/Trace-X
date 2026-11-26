@@ -3,11 +3,15 @@ from .evidence import EvidenceModel
 from .threat_intel import ThreatIndicatorModel
 from .audit import AuditLogModel
 from .report import ReportModel
+from .gmail import GmailAccountModel, GmailSyncedMessageModel, GmailSyncLogModel
 
 __all__ = [
     "CaseModel",
     "EvidenceModel",
     "ThreatIndicatorModel",
     "AuditLogModel",
-    "ReportModel"
+    "ReportModel",
+    "GmailAccountModel",
+    "GmailSyncedMessageModel",
+    "GmailSyncLogModel"
 ]
