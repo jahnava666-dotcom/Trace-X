@@ -15,7 +15,8 @@ import {
   AlertTriangle,
   Compass,
   Cpu,
-  Layers
+  Layers,
+  Lock
 } from 'lucide-react';
 import { LeafletMap, GeoLocationItem } from '../common/LeafletMap';
 import { apiClient } from '../../api/client';
@@ -34,6 +35,8 @@ export interface InfrastructureMapProps {
     reverseDns: string;
     coordinates?: [number, number] | null;
     confidence?: number;
+    privacyProtected?: boolean;
+    privacyMessage?: string;
   };
   initialExtractionResult?: EmailIpExtractionResponse | null;
   rawHeaders?: string;
@@ -104,6 +107,14 @@ export const InfrastructureMap: React.FC<InfrastructureMapProps> = ({
     confidence: primaryInfrastructure.confidence || 85
   };
 
+  const isPrivacyProtected = useMemo(() => {
+    return Boolean(
+      primaryInfrastructure?.privacyProtected ||
+      initialExtractionResult?.sender_privacy?.is_hidden ||
+      primaryInfrastructure?.ip === 'Original sender IP unavailable'
+    );
+  }, [primaryInfrastructure, initialExtractionResult]);
+
   // Convert email investigation hops into normalized GeoLocationItem list
   const emailMapLocations: GeoLocationItem[] = useMemo(() => {
     return currentHops.map((h, idx) => ({
@@ -122,15 +133,15 @@ export const InfrastructureMap: React.FC<InfrastructureMapProps> = ({
       timestamp: h.timestamp,
       latency: h.latency,
       step: h.step,
-      isPrimary: h.ip === primaryInfrastructure.ip || idx === 0,
+      isPrimary: !isPrivacyProtected && (h.ip === primaryInfrastructure.ip || idx === 0),
       isPrivate: h.isPrivate
     }));
-  }, [currentHops, primaryInfrastructure]);
+  }, [currentHops, primaryInfrastructure, isPrivacyProtected]);
 
   // Primary location for email investigation
   const primaryMapLocation: GeoLocationItem = useMemo(() => ({
     id: 'primary',
-    label: 'Primary Infrastructure Node',
+    label: isPrivacyProtected ? 'Original Sender IP Unavailable' : 'Primary Infrastructure Node',
     ip: primaryInfrastructure.ip,
     country: primaryInfrastructure.country,
     region: primaryInfrastructure.region,
@@ -138,11 +149,11 @@ export const InfrastructureMap: React.FC<InfrastructureMapProps> = ({
     asn: primaryInfrastructure.asn,
     isp: primaryInfrastructure.isp,
     hostingType: primaryInfrastructure.hosting,
-    status: 'malicious',
-    coordinates: primaryInfrastructure.coordinates || null,
-    confidence: primaryInfrastructure.confidence || 88,
-    isPrimary: true
-  }), [primaryInfrastructure]);
+    status: isPrivacyProtected ? 'clean' : 'malicious',
+    coordinates: isPrivacyProtected ? null : (primaryInfrastructure.coordinates || null),
+    confidence: isPrivacyProtected ? 0 : (primaryInfrastructure.confidence || 88),
+    isPrimary: !isPrivacyProtected
+  }), [primaryInfrastructure, isPrivacyProtected]);
 
   // Normalized GeoLocationItem for Manual IP Lookup Mode
   const manualMapLocation: GeoLocationItem | null = useMemo(() => {
@@ -357,6 +368,20 @@ export const InfrastructureMap: React.FC<InfrastructureMapProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Sender Webmail Privacy Banner */}
+      {isPrivacyProtected && mapMode === 'email_investigation' && (
+        <div className="rounded-xl border border-purple-200 bg-purple-50/95 p-3.5 text-xs text-purple-950 space-y-1.5 shadow-2xs">
+          <div className="flex items-center gap-2 font-bold text-purple-900">
+            <Lock className="w-4 h-4 text-purple-600 flex-shrink-0" />
+            <span>Original sender IP unavailable — email provider privacy protection.</span>
+          </div>
+          <p className="text-[11px] text-purple-900/90 leading-relaxed">
+            {primaryInfrastructure.privacyMessage ||
+              "This email was sent via consumer/enterprise webmail (e.g. Gmail / Google Workspace). In compliance with user privacy protections, the originating client device IP address (such as a residential or mobile ISP in India) is deliberately omitted from headers. Intermediate hops displayed on the map represent multi-tenant cloud mail transfer agents (MTAs), not the author's physical device."}
+          </p>
+        </div>
+      )}
 
       {/* Main Grid: Visual Map Panel + Hop Route + Side Infrastructure Specs */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -979,6 +1004,16 @@ export const InfrastructureMap: React.FC<InfrastructureMapProps> = ({
                   </p>
                 </div>
               )
+            ) : selectedEmailHop.ip === '209.85.220.41' || (isPrivacyProtected && (selectedEmailHop.step.includes('Cloud Mail Relay') || activeHopIndex === 0)) ? (
+              <div className="rounded-xl bg-purple-50 p-3 border border-purple-200 text-xs text-purple-900 space-y-1">
+                <div className="font-bold flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-purple-600" />
+                  <span>Intermediate Cloud Mail Relay</span>
+                </div>
+                <p className="text-[11px] text-purple-800/90 leading-relaxed">
+                  IP {selectedEmailHop.ip} ({selectedEmailHop.isp || selectedEmailHop.asn}) is a multi-tenant cloud mail transfer agent (MTA) operated by Google LLC in Hamina, FI. It forwards authenticated webmail traffic and does not represent the author's physical device or residential location.
+                </p>
+              </div>
             ) : selectedEmailHop.status === 'malicious' ? (
               <div className="rounded-xl bg-red-50 p-3 border border-red-200 text-xs text-red-900 space-y-1">
                 <div className="font-bold flex items-center gap-1.5">

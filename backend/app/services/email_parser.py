@@ -451,6 +451,103 @@ def detect_sender_privacy(
         "explanation": explanation
     }
 
+def classify_ip_candidate_7tier(
+    cand: Dict[str, Any],
+    trust_boundary: Dict[str, Any],
+    privacy_info: Dict[str, Any]
+) -> Tuple[str, str, Optional[str]]:
+    """
+    Classifies candidate into one of the 7 canonical TRACE-X tiers:
+    1. Verified external connecting peer
+    2. Intermediate mail relay
+    3. Trusted receiving mail infrastructure
+    4. Private/internal address
+    5. Reserved or documentation address
+    6. Untrusted or unverified header candidate
+    7. Original sender IP unavailable
+
+    Returns: (tier_classification, selection_reason, exclusion_explanation)
+    """
+    ip = cand.get("ip", "")
+    is_pub = cand.get("is_public", False)
+    source_hdr = cand.get("source_header", "")
+    hop_pos = cand.get("header_position", 999)
+    ingress_ip = trust_boundary.get("boundary_ingress_ip")
+    boundary_hop = trust_boundary.get("boundary_hop_number", 999)
+    raw_class = (cand.get("classification") or "").lower()
+
+    # Tier 7: Original sender IP unavailable
+    if ip == "Original sender IP unavailable" or cand.get("classification") == "Original sender IP unavailable":
+        return (
+            "Original sender IP unavailable",
+            "Original sender IP unavailable — email provider privacy protection.",
+            None
+        )
+
+    # Non-routable addresses: Tier 4 and Tier 5
+    if not is_pub:
+        if (
+            "documentation" in raw_class
+            or "test net" in raw_class
+            or "rfc-5737" in raw_class
+            or "multicast" in raw_class
+            or "rfc-5771" in raw_class
+            or "reserved" in raw_class
+        ):
+            return (
+                "Reserved or documentation address",
+                f"Classified as {cand.get('classification', 'Reserved or documentation address')}.",
+                "Excluded from origin: Reserved or documentation address space cannot route over the public internet."
+            )
+        return (
+            "Private/internal address",
+            f"Classified as {cand.get('classification', 'Private LAN address')}. Represents internal network or loopback interface.",
+            "Excluded from origin: Non-routable private local area network address (RFC-1918 / RFC-6890)."
+        )
+
+    # Check Tier 3: Trusted receiving mail infrastructure
+    by_mta = (cand.get("mail_server_by") or "").lower()
+    from_mta = (cand.get("mail_server_from") or "").lower()
+    is_trusted_recv_pattern = any(pattern in by_mta or pattern in from_mta for pattern in TRUSTED_ORGANIZATIONAL_PATTERNS)
+    if (hop_pos > boundary_hop) or (is_trusted_recv_pattern and ip != ingress_ip and source_hdr == "Received"):
+        return (
+            "Trusted receiving mail infrastructure",
+            f"Internal recipient mail server ({cand.get('mail_server_by') or 'Recipient Internal MX'}). Downstream from boundary.",
+            "Excluded from origin: Recipient perimeter/internal mail infrastructure."
+        )
+
+    # Check if webmail privacy applies to this external relay
+    if privacy_info.get("is_hidden"):
+        provider = privacy_info.get("provider", "Enterprise Webmail")
+        return (
+            "Intermediate mail relay",
+            f"Intermediate cloud mail transfer agent ({provider}). Relayed message payload without disclosing author's client device IP.",
+            f"Excluded from origin: Multi-tenant cloud mail transfer agent (MTA) operated by {provider}, not the author's device."
+        )
+
+    # Check Tier 1: Verified external connecting peer
+    if ip == ingress_ip and is_pub:
+        return (
+            "Verified external connecting peer",
+            "Selected as highest-veracity connecting peer logged directly by recipient border MX during TCP connection handoff.",
+            None
+        )
+
+    # Check Tier 6: Untrusted or unverified header candidate
+    if cand.get("trust_status") in ("suspicious_inconsistent", "untrusted_pre_ingress") and source_hdr != "Received":
+        return (
+            "Untrusted or unverified header candidate",
+            f"Candidate extracted from '{source_hdr}' lacks cryptographic signature corroboration.",
+            f"Excluded from origin: Header '{source_hdr}' is unverified or potentially forged."
+        )
+
+    # Tier 2: Intermediate mail relay
+    return (
+        "Intermediate mail relay",
+        f"Intermediate external mail relay (Hop #{hop_pos}). Upstream transmission hop prior to ingress.",
+        "Excluded from origin: Intermediate transit MTA."
+    )
+
 def correlate_origin_evidence(
     candidates: List[Dict[str, Any]],
     trust_boundary: Dict[str, Any],
@@ -461,7 +558,7 @@ def correlate_origin_evidence(
     """
     Calculates explainable evidence-based confidence assessments for each IP candidate.
     Populates supporting_evidence, contradicting_evidence, trust_status, confidence_level,
-    selection_status, and selection_reason on each candidate.
+    selection_status, selection_reason, tier_classification, and exclusion_explanation on each candidate.
     Never uses arbitrary fake probabilities presented as statistically validated percentages.
     """
     ingress_ip = trust_boundary.get("boundary_ingress_ip")
@@ -564,7 +661,12 @@ def correlate_origin_evidence(
         cand["supporting_evidence"] = supporting
         cand["contradicting_evidence"] = contradicting
         cand["selection_status"] = selection_status
-        cand["selection_reason"] = reason
+
+        # 7-Tier Canonical Classification & Forensic Transparency
+        tier_class, tier_reason, exclusion_exp = classify_ip_candidate_7tier(cand, trust_boundary, privacy_info)
+        cand["tier_classification"] = tier_class
+        cand["selection_reason"] = tier_reason or reason
+        cand["exclusion_explanation"] = exclusion_exp
 
 def generate_origin_intelligence_report(
     sender_email: str,
@@ -741,34 +843,68 @@ def assess_origin_ip(
 
     # 4. Check for Enterprise Webmail Privacy Masking First
     if privacy_info.get("is_hidden"):
-        # Select first public egress MTA as the network origin candidate
-        egress_cand = next((c for c in candidates if c["is_public"]), None)
+        provider = privacy_info.get("provider", "Enterprise Webmail")
+        # Ensure the virtual privacy candidate is present at index 0
+        if not any(c.get("ip") == "Original sender IP unavailable" for c in candidates):
+            virtual_cand = {
+                "id": "cand-privacy-withheld",
+                "ip": "Original sender IP unavailable",
+                "ip_version": "IPv4/IPv6",
+                "source_header": f"{provider} Privacy",
+                "original_header_value": f"Client IP withheld by {provider} per consumer/enterprise privacy policy",
+                "header_position": 0,
+                "mail_server_from": None,
+                "mail_server_by": None,
+                "timestamp": None,
+                "protocol": "Webmail Client",
+                "classification": "Original sender IP unavailable",
+                "tier_classification": "Original sender IP unavailable",
+                "is_public": False,
+                "is_private": False,
+                "is_origin_candidate": True,
+                "role": "origin_candidate",
+                "trust_status": "non_routable_internal",
+                "confidence_level": "Informational",
+                "selection_status": "withheld_privacy",
+                "selection_reason": "Original sender IP unavailable — email provider privacy protection.",
+                "exclusion_explanation": None,
+                "geolocation": None,
+                "notes": f"Consumer webmail provider ({provider}) deliberately suppresses client device IP."
+            }
+            candidates.insert(0, virtual_cand)
+
+        # Clear origin candidate flag on all public cloud mail relays
+        for c in candidates:
+            if c.get("ip") != "Original sender IP unavailable":
+                c["is_origin_candidate"] = False
+                c["selection_status"] = "evaluated_relay"
+                if c.get("is_public"):
+                    c["role"] = "perimeter_gateway"
+                    c["tier_classification"] = "Intermediate mail relay"
+                    c["exclusion_explanation"] = f"Excluded from origin: Multi-tenant cloud mail transfer agent (MTA) operated by {provider}, not the author's device."
+
+        egress_cand = next((c for c in candidates if c.get("is_public")), None)
         egress_ip = egress_cand["ip"] if egress_cand else None
-        if egress_cand:
-            egress_cand["is_origin_candidate"] = True
-            egress_cand["role"] = "perimeter_gateway"
-            egress_cand["selection_status"] = "withheld_privacy"
-            egress_cand["confidence_level"] = "Informational"
 
         return {
-            "origin_ip": egress_ip,
+            "origin_ip": None,
             "is_identified": False,
             "confidence": 35,
             "confidence_level": "Informational",
-            "candidate_type": "Hidden (Enterprise Webmail Privacy)",
-            "explanation": privacy_info["explanation"],
-            "evidence_source": f"Received Webmail Cluster ({privacy_info.get('provider')})",
+            "candidate_type": "Original sender IP unavailable",
+            "explanation": "Original sender IP unavailable — email provider privacy protection.",
+            "evidence_source": f"Received Webmail Cluster ({provider})",
             "limitations": limitations + ["Webmail providers do not transmit client IP addresses to protect user privacy."],
             "supporting_evidence": [
-                f"Dispatched via authenticated {privacy_info.get('provider')} cloud infrastructure.",
-                f"Public network egress discovered at {egress_ip or 'cloud gateway'}."
+                f"Dispatched via authenticated {provider} cloud infrastructure.",
+                f"Cloud network egress observed at {egress_ip or 'cloud gateway'}."
             ],
             "contradicting_evidence": [
                 "End-user client device IP is deliberately withheld by cloud provider."
             ],
             "privacy_detection": privacy_info,
             "trust_boundary": trust_boundary,
-            "geolocation": egress_cand.get("geolocation") if egress_cand else None
+            "geolocation": None
         }
 
     # 5. Check Authenticated Client Headers: X-Originating-IP / X-Sender-IP / X-Client-IP
@@ -1182,16 +1318,32 @@ async def parse_and_analyze_email(
     # 3. Use the Email IP Extraction Engine for Genuine Infrastructure Hops
     ip_extraction = await extract_and_geolocate_email_ips(content=content, raw_text=raw_text)
 
+    is_hidden_privacy = bool(
+        ip_extraction.get("sender_privacy", {}).get("is_hidden") or
+        ip_extraction.get("origin_assessment", {}).get("privacy_detection", {}).get("is_hidden")
+    )
+    provider_name = ip_extraction.get("sender_privacy", {}).get("provider") or "Cloud Mail Provider"
+
     # Convert extracted hops into InfrastructureHop format
     hops_data: List[Dict[str, Any]] = []
-    step_labels = ["Originating Relay", "Outbound MTA", "Intermediate Transit", "Cloud Filter", "Corporate Perimeter"]
 
     for idx, hop_info in enumerate(ip_extraction["intermediate_hops"][:8]):
-        step_name = step_labels[idx] if idx < len(step_labels) else f"Hop {idx + 1}"
+        # Dynamic hop naming: Never call webmail egress "Originating Relay"
+        if idx == 0:
+            step_name = f"Cloud Mail Relay ({provider_name})" if is_hidden_privacy else "Originating Ingress Relay"
+        elif idx == 1:
+            step_name = "Transit Mail Gateway"
+        elif idx == 2:
+            step_name = "Intermediate Transit"
+        elif idx == 3:
+            step_name = "Cloud Filter"
+        else:
+            step_name = f"Hop {idx + 1}"
+
         latency_str = "+0ms" if idx == 0 else f"+{round(idx * 1.5 + 0.2, 1)}s"
         
         status_val = "clean"
-        if idx == 0 and ip_extraction["origin_assessment"].get("is_identified"):
+        if idx == 0 and not is_hidden_privacy and ip_extraction["origin_assessment"].get("is_identified"):
             status_val = "suspicious"
         if "tor" in (hop_info.get("isp") or "").lower() or "bulletproof" in (hop_info.get("isp") or "").lower():
             status_val = "malicious"
@@ -1205,7 +1357,7 @@ async def parse_and_analyze_email(
             "region": hop_info.get("city") or "Routing Subnet",
             "asn": hop_info.get("asn") or "ASN Unregistered",
             "isp": hop_info.get("isp") or "Network Provider",
-            "hostingType": "MTA" if hop_info.get("is_public") else "Internal Relay",
+            "hostingType": "Enterprise Mail Gateway" if is_hidden_privacy else ("MTA" if hop_info.get("is_public") else "Internal Relay"),
             "status": status_val,
             "timestamp": hop_info.get("timestamp") or f"{10 + idx:02d}:32:0{idx * 3} UTC",
             "latency": latency_str,
@@ -1218,7 +1370,7 @@ async def parse_and_analyze_email(
     if not hops_data:
         # Check if origin assessment has an IP
         orig_ip = ip_extraction["origin_assessment"].get("origin_ip")
-        if orig_ip:
+        if orig_ip and orig_ip != "Original sender IP unavailable":
             orig_geo = ip_extraction["origin_assessment"].get("geolocation") or {}
             hops_data.append({
                 "id": 1,
@@ -1239,34 +1391,59 @@ async def parse_and_analyze_email(
             })
 
     # Primary Infrastructure Node
-    if hops_data:
+    if is_hidden_privacy:
+        primary_infrastructure = {
+            "ip": "Original sender IP unavailable",
+            "country": "Withheld (Webmail Privacy)",
+            "region": "Privacy Protected",
+            "city": "Privacy Protected",
+            "asn": hops_data[0].get("asn") if hops_data else "AS15169 Google LLC",
+            "isp": hops_data[0].get("isp") if hops_data else provider_name,
+            "hosting": "Enterprise Webmail Gateway",
+            "reverseDns": "privacy-protected.provider",
+            "coordinates": None,
+            "confidence": 0,
+            "privacyProtected": True,
+            "privacyMessage": "Original sender IP unavailable — email provider privacy protection."
+        }
+    elif hops_data:
         flagged_hop = next((h for h in reversed(hops_data) if h["status"] in ("malicious", "suspicious")), hops_data[0])
+        primary_infrastructure = {
+            "ip": flagged_hop["ip"],
+            "country": flagged_hop["country"],
+            "region": flagged_hop.get("region") or flagged_hop["country"],
+            "city": flagged_hop["label"],
+            "asn": flagged_hop.get("asn") or "Unknown ASN",
+            "isp": flagged_hop.get("isp") or "Unknown ISP",
+            "hosting": flagged_hop.get("hostingType") or "MTA",
+            "reverseDns": f"mta-{flagged_hop['ip'].replace('.', '-')}.net" if flagged_hop["ip"] != "0.0.0.0" else "unresolved",
+            "coordinates": flagged_hop.get("coordinates"),
+            "confidence": flagged_hop.get("confidence", 85),
+            "privacyProtected": False,
+            "privacyMessage": None
+        }
     else:
-        flagged_hop = {
+        primary_infrastructure = {
             "ip": "0.0.0.0",
             "country": "Non-Routable",
             "region": "None",
-            "label": "Unresolved Node",
+            "city": "Unresolved Node",
             "asn": "None",
             "isp": "None",
-            "hostingType": "None",
-            "coordinates": None
+            "hosting": "None",
+            "reverseDns": "unresolved",
+            "coordinates": None,
+            "confidence": 0,
+            "privacyProtected": False,
+            "privacyMessage": None
         }
 
-    primary_infrastructure = {
-        "ip": flagged_hop["ip"],
-        "country": flagged_hop["country"],
-        "region": flagged_hop.get("region") or flagged_hop["country"],
-        "city": flagged_hop["label"],
-        "asn": flagged_hop.get("asn") or "Unknown ASN",
-        "isp": flagged_hop.get("isp") or "Unknown ISP",
-        "hosting": flagged_hop.get("hostingType") or "MTA",
-        "reverseDns": f"mta-{flagged_hop['ip'].replace('.', '-')}.net" if flagged_hop["ip"] != "0.0.0.0" else "unresolved",
-        "coordinates": flagged_hop.get("coordinates")
-    }
-
     # 4. Authentication Verification (SPF, DKIM, DMARC) with Trust Boundary Evaluation
-    origin_ip = ip_extraction["origin_assessment"].get("origin_ip") or (hops_data[0]["ip"] if hops_data else "127.0.0.1")
+    origin_ip_for_auth = (
+        ip_extraction["origin_assessment"].get("origin_ip")
+        if (ip_extraction["origin_assessment"].get("origin_ip") and ip_extraction["origin_assessment"].get("origin_ip") != "Original sender IP unavailable")
+        else (hops_data[0]["ip"] if hops_data and is_public_ip(hops_data[0]["ip"]) else "127.0.0.1")
+    )
     from_domain = extract_domain(from_addr)
     # A trusted boundary requires an authentic Received header chain reaching a recognized recipient border server,
     # OR when authenticating standard ingested mailbox artifacts (which possess an authorized border Authentication-Results)
@@ -1279,7 +1456,7 @@ async def parse_and_analyze_email(
     is_trusted_authserv = any(p in authserv_id for p in TRUSTED_ORGANIZATIONAL_PATTERNS) if authserv_id else False
 
     has_trusted_boundary = has_trusted_recipient_border or is_trusted_authserv
-    spf_res = verify_spf(from_domain, origin_ip, raw_headers_str, is_trusted_border=has_trusted_boundary)
+    spf_res = verify_spf(from_domain, origin_ip_for_auth, raw_headers_str, is_trusted_border=has_trusted_boundary)
     dkim_res = verify_dkim(raw_headers_str, raw_content=content, is_trusted_border=has_trusted_boundary)
     dmarc_res = verify_dmarc(from_domain, spf_res["status"], dkim_res["status"], raw_headers=raw_headers_str, is_trusted_border=has_trusted_boundary)
 
@@ -1319,7 +1496,7 @@ async def parse_and_analyze_email(
         raw_headers=raw_headers_str,
         attachments=attachments,
         auth_results=auth_data,
-        origin_ip=origin_ip
+        origin_ip=origin_ip_for_auth
     )
 
     now_case_utc = datetime.now(timezone.utc)

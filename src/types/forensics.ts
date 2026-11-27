@@ -153,6 +153,8 @@ export interface ExtractedIpCandidate {
   contradicting_evidence?: string[];
   selection_status?: 'selected_origin' | 'evaluated_relay' | 'rejected_untrusted' | 'rejected_non_routable' | 'withheld_privacy';
   selection_reason?: string;
+  tier_classification?: string;
+  exclusion_explanation?: string | null;
   geolocation?: IpGeolocationResult | null;
   geo_provenance?: GeoProvenance;
   notes?: string | null;

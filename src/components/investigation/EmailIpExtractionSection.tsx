@@ -873,8 +873,8 @@ Your password expires in 2 hours.`
                                       </span>
                                     )}
                                   </div>
-                                  <span className="text-[10px] text-slate-400 font-mono">
-                                    {cand.ip_version} · {cand.classification}
+                                  <span className="text-[10px] text-slate-500 font-mono block">
+                                    {cand.ip_version} · {cand.tier_classification || cand.classification}
                                   </span>
                                 </td>
 
@@ -997,6 +997,23 @@ Your password expires in 2 hours.`
                                           </span>
                                         )}
                                       </div>
+
+                                      {/* Canonical Tier & Exclusion Rationale */}
+                                      {cand.tier_classification && (
+                                        <div className="flex items-center gap-2 text-[11px] bg-slate-100 p-2 rounded-lg border border-slate-200">
+                                          <span className="font-bold text-slate-800">7-Tier Forensic Demarcation:</span>
+                                          <span className="font-semibold text-blue-700 bg-white px-2 py-0.5 rounded border border-blue-200">
+                                            {cand.tier_classification}
+                                          </span>
+                                        </div>
+                                      )}
+
+                                      {cand.exclusion_explanation && (
+                                        <div className="text-[11px] text-amber-900 bg-amber-50 p-2 rounded-lg border border-amber-200">
+                                          <span className="font-bold text-amber-950">Exclusion Rationale: </span>
+                                          <span>{cand.exclusion_explanation}</span>
+                                        </div>
+                                      )}
 
                                       {/* Selection Reason */}
                                       {cand.selection_reason && (
