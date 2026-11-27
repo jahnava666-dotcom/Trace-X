@@ -4,6 +4,7 @@ import { RiskBadge } from '../common/RiskBadge';
 import { FileText, Download, Eye, Plus, ShieldAlert } from 'lucide-react';
 import { ForensicReportModal } from '../investigation/ForensicReportModal';
 import { CASE_1024 } from '../../data/mockData';
+import { apiClient } from '../../api/client';
 
 interface ReportsViewProps {
   reports: GeneratedReport[];
@@ -18,7 +19,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ reports, cases }) => {
     setSelectedCaseForReport(targetCase);
   };
 
-  const handleDirectDownload = (rep: GeneratedReport) => {
+  const handleDirectDownload = async (rep: GeneratedReport) => {
+    try {
+      const success = await apiClient.downloadReportFile(rep.reportId);
+      if (success) return;
+    } catch (err) {
+      console.warn('[TRACE-X] Direct report download error, falling back:', err);
+    }
     const targetCase = cases.find((c) => c.caseId === rep.caseId) || CASE_1024;
     const blob = new Blob([
       `TRACE-X INCIDENT REPORT - ${rep.reportId}\nCase: ${rep.caseId}\nVerdict: ${rep.threatLevel} (${rep.riskScore}/100)\nCreated: ${rep.createdAt}\nAuthor: ${rep.author}\n\nSummary:\n${rep.summary}\n`

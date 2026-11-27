@@ -25,16 +25,25 @@ export const ForensicReportModal: React.FC<ForensicReportModalProps> = ({
   const handleDownload = async () => {
     setDownloading(true);
     try {
-      await apiClient.generateReport(caseData.caseId, 'PDF');
-    } catch {
-      // non-blocking
+      const rep = await apiClient.generateReport(caseData.caseId, 'PDF');
+      if (rep && rep.reportId) {
+        const success = await apiClient.downloadReportFile(rep.reportId, `${caseData.caseId}_Forensic_Dossier.pdf`);
+        if (success) {
+          setDownloading(false);
+          setDownloadSuccess(true);
+          setTimeout(() => setDownloadSuccess(false), 3000);
+          return;
+        }
+      }
+    } catch (err) {
+      console.warn('[TRACE-X] Direct report download error, using fallback:', err);
     }
     setTimeout(() => {
       setDownloading(false);
       setDownloadSuccess(true);
       setTimeout(() => setDownloadSuccess(false), 3000);
 
-      // Trigger client-side file download
+      // Trigger client-side file download fallback
       const reportBlob = new Blob([
         `================================================================================
 TRACE-X - FORENSIC EMAIL INVESTIGATION DOSSIER

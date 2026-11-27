@@ -979,14 +979,34 @@ export const InfrastructureMap: React.FC<InfrastructureMapProps> = ({
                   </p>
                 </div>
               )
-            ) : (
-              <div className="rounded-xl bg-red-50 p-3 border border-red-100 text-xs text-red-900 space-y-1">
+            ) : selectedEmailHop.status === 'malicious' ? (
+              <div className="rounded-xl bg-red-50 p-3 border border-red-200 text-xs text-red-900 space-y-1">
                 <div className="font-bold flex items-center gap-1.5">
                   <ShieldAlert className="w-3.5 h-3.5 text-red-600" />
-                  <span>Bulletproof Relay Identified</span>
+                  <span>Flagged High-Risk Relay</span>
                 </div>
                 <p className="text-[11px] text-red-800/90 leading-relaxed">
-                  IP {primaryInfrastructure.ip} ({primaryInfrastructure.asn}) has been identified as a high-frequency credential harvesting C2 node.
+                  IP {selectedEmailHop.ip} ({selectedEmailHop.asn || selectedEmailHop.isp}) flagged with high-threat reputation telemetry or known bulletproof/anonymizing transit.
+                </p>
+              </div>
+            ) : selectedEmailHop.status === 'suspicious' ? (
+              <div className="rounded-xl bg-amber-50 p-3 border border-amber-200 text-xs text-amber-900 space-y-1">
+                <div className="font-bold flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                  <span>Pre-Ingress / Intermediate Hop</span>
+                </div>
+                <p className="text-[11px] text-amber-800/90 leading-relaxed">
+                  IP {selectedEmailHop.ip} ({selectedEmailHop.isp}) observed as an unauthenticated or pre-ingress relay prior to corporate MX boundary.
+                </p>
+              </div>
+            ) : (
+              <div className="rounded-xl bg-emerald-50 p-3 border border-emerald-200 text-xs text-emerald-900 space-y-1">
+                <div className="font-bold flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>Verified Mail Infrastructure</span>
+                </div>
+                <p className="text-[11px] text-emerald-800/90 leading-relaxed">
+                  IP {selectedEmailHop.ip} ({selectedEmailHop.isp}) evaluated as standard mail transit infrastructure. No active malicious reputation records associated.
                 </p>
               </div>
             )}

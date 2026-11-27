@@ -1,11 +1,313 @@
+import io
 import json
 import secrets
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional
 from sqlalchemy.orm import Session
+
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import letter
+from reportlab.platypus import (
+    SimpleDocTemplate,
+    Paragraph,
+    Spacer,
+    Table,
+    TableStyle,
+    HRFlowable,
+    KeepTogether
+)
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+
 from ..models.report import ReportModel
 from ..models.audit import AuditLogModel
 from ..core.security import FORENSIC_INTEGRITY_DISCLAIMER
+
+
+def generate_case_pdf(
+    case_data: Dict[str, Any],
+    report_id: str,
+    author: str = "TRACE-X Forensic Engine (Automated SOC Tier 2)"
+) -> bytes:
+    """
+    Generate an authentic digital forensic PDF dossier using ReportLab.
+    Includes full incident metadata, authentication breakdown, network attribution,
+    IOC indicators, detected risk signals, remediation actions, and chain of custody disclaimer.
+    """
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buffer,
+        pagesize=letter,
+        rightMargin=36,
+        leftMargin=36,
+        topMargin=36,
+        bottomMargin=36
+    )
+
+    styles = getSampleStyleSheet()
+
+    # Custom styles
+    header_title_style = ParagraphStyle(
+        'HeaderTitle',
+        parent=styles['Heading1'],
+        fontSize=16,
+        leading=20,
+        textColor=colors.HexColor('#0F172A'),
+        fontName='Helvetica-Bold'
+    )
+    section_title_style = ParagraphStyle(
+        'SectionTitle',
+        parent=styles['Heading2'],
+        fontSize=11,
+        leading=15,
+        textColor=colors.HexColor('#1E3A8A'),
+        fontName='Helvetica-Bold',
+        spaceBefore=8,
+        spaceAfter=4
+    )
+    body_style = ParagraphStyle(
+        'BodyDark',
+        parent=styles['Normal'],
+        fontSize=9,
+        leading=13,
+        textColor=colors.HexColor('#334155'),
+        fontName='Helvetica'
+    )
+    body_bold = ParagraphStyle(
+        'BodyBold',
+        parent=body_style,
+        fontName='Helvetica-Bold',
+        textColor=colors.HexColor('#0F172A')
+    )
+    summary_style = ParagraphStyle(
+        'SummaryText',
+        parent=styles['Normal'],
+        fontSize=9,
+        leading=14,
+        textColor=colors.HexColor('#1E293B'),
+        fontName='Helvetica-Oblique'
+    )
+    disclaimer_style = ParagraphStyle(
+        'DisclaimerText',
+        parent=styles['Normal'],
+        fontSize=7,
+        leading=10,
+        textColor=colors.HexColor('#64748B'),
+        fontName='Helvetica'
+    )
+
+    elements = []
+
+    case_id = case_data.get("caseId", "CASE-UNKNOWN")
+    verdict = case_data.get("verdict", "Suspicious")
+    risk_score = case_data.get("riskScore", 50)
+    subject = case_data.get("subject", "N/A")
+    date_str = case_data.get("date") or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+    # Determine verdict color
+    verdict_bg = colors.HexColor('#FEE2E2')
+    verdict_text = colors.HexColor('#991B1B')
+    if str(verdict).lower() in ('clean', 'safe', 'genuine'):
+        verdict_bg = colors.HexColor('#DCFCE7')
+        verdict_text = colors.HexColor('#166534')
+    elif str(verdict).lower() in ('suspicious', 'review'):
+        verdict_bg = colors.HexColor('#FEF3C7')
+        verdict_text = colors.HexColor('#92400E')
+
+    # Top Header
+    elements.append(Paragraph("TRACE-X FORENSICS LAB — DIGITAL INCIDENT DOSSIER", header_title_style))
+    elements.append(Paragraph(f"Dossier Reference: {report_id} | Security Classification: STRICT SOC / CHAIN-OF-CUSTODY", disclaimer_style))
+    elements.append(Spacer(1, 6))
+    elements.append(HRFlowable(width="100%", thickness=1.5, color=colors.HexColor('#2563EB'), spaceAfter=8))
+
+    # Case Metadata Table
+    meta_data = [
+        [
+            Paragraph("Case Identifier", body_bold),
+            Paragraph(str(case_id), body_style),
+            Paragraph("Verdict & Score", body_bold),
+            Paragraph(f"<b>{verdict.upper()}</b> ({risk_score}/100)", ParagraphStyle('V', parent=body_style, textColor=verdict_text))
+        ],
+        [
+            Paragraph("Incident Date", body_bold),
+            Paragraph(str(date_str), body_style),
+            Paragraph("Investigator", body_bold),
+            Paragraph(str(author), body_style)
+        ],
+        [
+            Paragraph("Subject", body_bold),
+            Paragraph(str(subject)[:60], body_style),
+            Paragraph("Generated At", body_bold),
+            Paragraph(datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"), body_style)
+        ]
+    ]
+    meta_table = Table(meta_data, colWidths=[90, 180, 90, 180])
+    meta_table.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, -1), colors.HexColor('#F8FAFC')),
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#E2E8F0')),
+        ('PADDING', (0, 0), (-1, -1), 5),
+        ('VALIGN', (0, 0), (-1, -1), 'TOP')
+    ]))
+    elements.append(meta_table)
+    elements.append(Spacer(1, 10))
+
+    # 1. Executive Summary
+    elements.append(Paragraph("1. EXECUTIVE INCIDENT SUMMARY", section_title_style))
+    summary_text = case_data.get("summary") or "Automated forensic triage performed. No narrative summary recorded."
+    summary_table = Table([[Paragraph(summary_text, summary_style)]], colWidths=[540])
+    summary_table.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, -1), colors.HexColor('#F1F5F9')),
+        ('BOX', (0, 0), (-1, -1), 0.5, colors.HexColor('#CBD5E1')),
+        ('PADDING', (0, 0), (-1, -1), 8)
+    ]))
+    elements.append(summary_table)
+    elements.append(Spacer(1, 8))
+
+    # 2. Transport & Header Telemetry
+    elements.append(Paragraph("2. TRANSPORT & HEADER TELEMETRY", section_title_style))
+    hdr_data = [
+        [Paragraph("From Header", body_bold), Paragraph(str(case_data.get("from", "N/A")), body_style)],
+        [Paragraph("Reply-To", body_bold), Paragraph(str(case_data.get("replyTo", "N/A")), body_style)],
+        [Paragraph("Return-Path", body_bold), Paragraph(str(case_data.get("returnPath", "N/A")), body_style)],
+        [Paragraph("Message-ID", body_bold), Paragraph(str(case_data.get("messageId", "N/A")), body_style)],
+        [Paragraph("Received Time", body_bold), Paragraph(str(case_data.get("receivedTime", "N/A")), body_style)]
+    ]
+    hdr_table = Table(hdr_data, colWidths=[110, 430])
+    hdr_table.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (0, -1), colors.HexColor('#F8FAFC')),
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#E2E8F0')),
+        ('PADDING', (0, 0), (-1, -1), 4)
+    ]))
+    elements.append(hdr_table)
+    elements.append(Spacer(1, 8))
+
+    # 3. Cryptographic Authentication Telemetry
+    elements.append(Paragraph("3. CRYPTOGRAPHIC & PROTOCOL AUTHENTICATION (RFC 7208 / 6376 / 7489)", section_title_style))
+    auth = case_data.get("auth", {})
+    spf = auth.get("spf", {})
+    dkim = auth.get("dkim", {})
+    dmarc = auth.get("dmarc", {})
+
+    auth_data = [
+        [Paragraph("Protocol", body_bold), Paragraph("Status", body_bold), Paragraph("Technical Evaluation", body_bold)],
+        [
+            Paragraph("SPF (Sender Policy Framework)", body_style),
+            Paragraph(f"<b>{spf.get('status', 'N/A').upper()}</b>", body_style),
+            Paragraph(spf.get("summary") or spf.get("label") or "No SPF evaluation telemetry", body_style)
+        ],
+        [
+            Paragraph("DKIM (DomainKeys Identified Mail)", body_style),
+            Paragraph(f"<b>{dkim.get('status', 'N/A').upper()}</b>", body_style),
+            Paragraph(dkim.get("summary") or dkim.get("label") or "No DKIM signature verified", body_style)
+        ],
+        [
+            Paragraph("DMARC (Domain Message Authentication)", body_style),
+            Paragraph(f"<b>{dmarc.get('status', 'N/A').upper()}</b>", body_style),
+            Paragraph(dmarc.get("summary") or dmarc.get("label") or "No DMARC policy evaluated", body_style)
+        ]
+    ]
+    auth_table = Table(auth_data, colWidths=[160, 90, 290])
+    auth_table.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#F1F5F9')),
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#E2E8F0')),
+        ('PADDING', (0, 0), (-1, -1), 5),
+        ('VALIGN', (0, 0), (-1, -1), 'TOP')
+    ]))
+    elements.append(auth_table)
+    elements.append(Spacer(1, 8))
+
+    # 4. Primary Infrastructure & Geolocation Attribution
+    elements.append(Paragraph("4. PRIMARY INFRASTRUCTURE & NETWORK ATTRIBUTION", section_title_style))
+    infra = case_data.get("primaryInfrastructure", {})
+    infra_data = [
+        [
+            Paragraph("Originating IP", body_bold),
+            Paragraph(str(infra.get("ip", "N/A")), body_style),
+            Paragraph("Location", body_bold),
+            Paragraph(f"{infra.get('city', '')}, {infra.get('country', 'N/A')}".strip(", "), body_style)
+        ],
+        [
+            Paragraph("ASN / Routing", body_bold),
+            Paragraph(str(infra.get("asn", "N/A")), body_style),
+            Paragraph("ISP / Carrier", body_bold),
+            Paragraph(str(infra.get("isp", "N/A")), body_style)
+        ],
+        [
+            Paragraph("Reverse DNS", body_bold),
+            Paragraph(str(infra.get("reverseDns", "N/A")), body_style),
+            Paragraph("Infrastructure Type", body_bold),
+            Paragraph(str(infra.get("hosting", "N/A")), body_style)
+        ]
+    ]
+    infra_table = Table(infra_data, colWidths=[100, 170, 100, 170])
+    infra_table.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, -1), colors.HexColor('#F8FAFC')),
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#E2E8F0')),
+        ('PADDING', (0, 0), (-1, -1), 4)
+    ]))
+    elements.append(infra_table)
+    elements.append(Spacer(1, 8))
+
+    # 5. Indicators of Compromise (IOCs)
+    elements.append(Paragraph("5. OBSERVED INDICATORS OF COMPROMISE (IOCS)", section_title_style))
+    iocs = case_data.get("iocs", {})
+    domains = iocs.get("domains", [])
+    ips = iocs.get("ips", [])
+    urls = iocs.get("urls", [])
+    attachments = iocs.get("attachments", [])
+
+    ioc_rows = [
+        [Paragraph("IOC Type", body_bold), Paragraph("Observed Artifact Value", body_bold)]
+    ]
+    if domains:
+        ioc_rows.append([Paragraph("Domains", body_style), Paragraph(", ".join(domains[:5]), body_style)])
+    if ips:
+        ioc_rows.append([Paragraph("IP Addresses", body_style), Paragraph(", ".join(ips[:5]), body_style)])
+    if urls:
+        ioc_rows.append([Paragraph("URLs", body_style), Paragraph("<br/>".join([u[:80] for u in urls[:3]]), body_style)])
+    if attachments:
+        att_str = "<br/>".join([f"{a.get('filename')} (SHA-256: {a.get('sha256', 'N/A')[:24]}...)" for a in attachments[:3]])
+        ioc_rows.append([Paragraph("Attachments", body_style), Paragraph(att_str, body_style)])
+    if len(ioc_rows) == 1:
+        ioc_rows.append([Paragraph("Artifacts", body_style), Paragraph("No high-risk external indicators extracted.", body_style)])
+
+    ioc_table = Table(ioc_rows, colWidths=[120, 420])
+    ioc_table.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#F1F5F9')),
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#E2E8F0')),
+        ('PADDING', (0, 0), (-1, -1), 4),
+        ('VALIGN', (0, 0), (-1, -1), 'TOP')
+    ]))
+    elements.append(ioc_table)
+    elements.append(Spacer(1, 8))
+
+    # 6. Recommended Next Steps
+    rec_actions = case_data.get("recommendedActions", [])
+    if rec_actions:
+        elements.append(Paragraph("6. RECOMMENDED REMEDIATION & CONTAINMENT ACTIONS", section_title_style))
+        act_rows = [[Paragraph("Priority", body_bold), Paragraph("Recommended Operational Action", body_bold)]]
+        for act in rec_actions[:4]:
+            act_rows.append([
+                Paragraph(str(act.get("priority", "Medium")), body_style),
+                Paragraph(str(act.get("action", "")), body_style)
+            ])
+        act_table = Table(act_rows, colWidths=[80, 460])
+        act_table.setStyle(TableStyle([
+            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#F1F5F9')),
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#E2E8F0')),
+            ('PADDING', (0, 0), (-1, -1), 4)
+        ]))
+        elements.append(act_table)
+        elements.append(Spacer(1, 8))
+
+    # 7. Chain of Custody & Legal Notice
+    elements.append(Spacer(1, 6))
+    elements.append(HRFlowable(width="100%", thickness=1, color=colors.HexColor('#94A3B8'), spaceAfter=6))
+    elements.append(Paragraph("CHAIN OF CUSTODY & FORENSIC INTEGRITY NOTICE", ParagraphStyle('FTitle', parent=body_bold, fontSize=8, textColor=colors.HexColor('#475569'))))
+    elements.append(Paragraph(FORENSIC_INTEGRITY_DISCLAIMER, disclaimer_style))
+
+    doc.build(elements)
+    return buffer.getvalue()
+
 
 def generate_case_report(
     db: Session,
@@ -47,7 +349,7 @@ def generate_case_report(
                 "pattern": f"[ipv4-addr:value = '{ip}']",
                 "pattern_type": "stix"
             })
-            
+
         stix_bundle = {
             "type": "bundle",
             "id": f"bundle--{report_id.lower()}",
@@ -108,7 +410,7 @@ def generate_case_report(
         lines.append("FORENSIC LEGAL & CHAIN OF CUSTODY NOTICE:")
         lines.append(FORENSIC_INTEGRITY_DISCLAIMER)
         lines.append("=" * 72)
-        
+
         content = "\n".join(lines)
         summary = f"Automated forensic export containing header anomalies, IOCs, SPF/DKIM/DMARC breakdown, and remediation plan for {case_id}."
 
@@ -125,7 +427,7 @@ def generate_case_report(
         author=author
     )
     db.add(report_model)
-    
+
     # Audit log
     audit = AuditLogModel(
         action="REPORT_GENERATED",

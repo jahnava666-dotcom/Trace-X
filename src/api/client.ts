@@ -436,6 +436,38 @@ export const apiClient = {
     return MOCK_REPORTS;
   },
 
+  // GET /api/reports/:reportId/download
+  downloadReportFile: async (reportId: string, filename?: string): Promise<boolean> => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/reports/${encodeURIComponent(reportId)}/download`);
+      if (!res.ok) {
+        throw new Error(`Download failed with status ${res.status}`);
+      }
+      const blob = await res.blob();
+      const contentDisposition = res.headers.get('Content-Disposition');
+      let targetFilename = filename;
+      if (!targetFilename && contentDisposition) {
+        const match = contentDisposition.match(/filename="?([^";]+)"?/);
+        if (match && match[1]) targetFilename = match[1];
+      }
+      if (!targetFilename) {
+        targetFilename = `${reportId}.pdf`;
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = targetFilename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      return true;
+    } catch (err) {
+      console.warn('[TRACE-X] Error downloading report:', err);
+      return false;
+    }
+  },
+
   // POST /api/cases
   createInvestigationCase: async (caseData: Partial<EmailInvestigationCase>): Promise<EmailInvestigationCase | null> => {
     try {

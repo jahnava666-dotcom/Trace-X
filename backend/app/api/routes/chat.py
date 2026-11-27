@@ -1,8 +1,11 @@
 import logging
 from typing import Optional, Dict, Any, List
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
+from ...db.session import get_db
+from .gmail import get_current_user_id
 from ...services.ai_chat_service import (
     process_chat_message,
     check_ai_provider_connectivity,
@@ -35,7 +38,11 @@ async def chat_status_endpoint(refresh: bool = Query(False, description="Force a
     return status_info
 
 @router.post("/chat")
-async def chat_endpoint(payload: ChatRequest):
+async def chat_endpoint(
+    payload: ChatRequest,
+    db: Session = Depends(get_db),
+    current_user_id: str = Depends(get_current_user_id)
+):
     """
     TRACE-X Assistant Natural Language Chat Endpoint.
     Analyzes intent, evaluates cybersecurity context, queries modular AI LLM or domain expert engine,
@@ -51,7 +58,9 @@ async def chat_endpoint(payload: ChatRequest):
         result = await process_chat_message(
             message=payload.message.strip(),
             conversation_id=payload.conversation_id,
-            context=payload.context
+            context=payload.context,
+            db=db,
+            user_id=current_user_id
         )
         return result
     except Exception as err:
