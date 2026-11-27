@@ -49,15 +49,16 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
     copyOnlyMode: true
   });
 
-  // Active view folder: 'all' | 'inbox' | 'spam' | 'trash' | 'threats' | 'genuine' | 'review'
+  // Active view folder: 'all' | 'inbox' | 'spam' | 'trash' | 'archive' | 'threats' | 'genuine' | 'review'
   const [activeFolder, setActiveFolder] = useState<
-    'all' | 'inbox' | 'spam' | 'trash' | 'threats' | 'genuine' | 'review'
+    'all' | 'inbox' | 'spam' | 'trash' | 'archive' | 'threats' | 'genuine' | 'review'
   >('inbox');
   const [messages, setMessages] = useState<GmailSyncedMessage[]>([]);
   const [totalCount, setTotalCount] = useState<number>(0);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [isReanalyzing, setIsReanalyzing] = useState<boolean>(false);
   const [selectedMessage, setSelectedMessage] = useState<GmailSyncedMessage | null>(null);
   const [isViewerOpen, setIsViewerOpen] = useState<boolean>(false);
   const [notificationMsg, setNotificationMsg] = useState<{ text: string; type: 'success' | 'error' | 'info' | 'warning' } | null>(null);
@@ -89,6 +90,8 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
         locationParam = 'spam';
       } else if (activeFolder === 'trash') {
         locationParam = 'trash';
+      } else if (activeFolder === 'archive') {
+        locationParam = 'archive';
       } else if (activeFolder === 'threats') {
         folderParam = 'spam';
       } else if (activeFolder === 'genuine') {
@@ -129,6 +132,10 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
     ? status.trashCount
     : messages.filter(m => m.isTrash).length;
 
+  const archivedCount = typeof status.archivedCount === 'number'
+    ? status.archivedCount
+    : messages.filter(m => !m.isInbox && !m.isSpam && !m.isTrash).length;
+
   const threatsDetectedCount = typeof status.spamCount === 'number'
     ? status.spamCount
     : messages.filter(m => m.folder === 'spam').length;
@@ -140,6 +147,27 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
   const pendingReviewCount = typeof status.reviewCount === 'number'
     ? status.reviewCount
     : messages.filter(m => m.folder === 'review').length;
+
+  // Trigger manual AI reanalysis
+  const handleReanalyzeAll = async () => {
+    if (isReanalyzing) return;
+    setIsReanalyzing(true);
+    showNotification('Re-analyzing emails with TRACE-X deep AI threat engine...', 'info');
+    try {
+      const res = await apiClient.reanalyzeGmailMessages();
+      if (res.success) {
+        showNotification(res.message || `Re-analyzed ${res.analyzedCount || 0} emails successfully.`, 'success');
+        await fetchStatus();
+        await fetchMessages();
+      } else {
+        showNotification(res.message || 'Re-analysis failed.', 'error');
+      }
+    } catch {
+      showNotification('Re-analysis encountered a network error.', 'error');
+    } finally {
+      setIsReanalyzing(false);
+    }
+  };
 
   // Connect Gmail: Redirect to OAuth URL
   const handleConnectGmail = async () => {
@@ -318,6 +346,16 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
                 >
                   <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
                   <span>{isSyncing ? 'Syncing...' : 'Sync Now'}</span>
+                </button>
+
+                <button
+                  onClick={handleReanalyzeAll}
+                  disabled={isReanalyzing || isSyncing}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-50 border border-indigo-200 px-3.5 py-2.5 text-xs sm:text-sm font-bold text-indigo-700 hover:bg-indigo-100 transition-all cursor-pointer disabled:opacity-50"
+                  title="Re-run deep AI threat classification across stored emails"
+                >
+                  <Sparkles className={`w-4 h-4 ${isReanalyzing ? 'animate-spin' : ''}`} />
+                  <span>{isReanalyzing ? 'Analyzing...' : 'Re-analyze AI'}</span>
                 </button>
 
                 <button
@@ -503,6 +541,18 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
               All Mail ({totalEmailsCount})
             </button>
 
+            <button
+              onClick={() => setActiveFolder('archive')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 ${
+                activeFolder === 'archive'
+                  ? 'bg-slate-700 text-white'
+                  : 'bg-slate-50 text-slate-600 border border-slate-200 hover:bg-slate-100'
+              }`}
+              title="Emails archived or with no active folder labels"
+            >
+              Archive ({archivedCount})
+            </button>
+
             <div className="h-4 w-px bg-slate-200 mx-1 hidden sm:block" />
 
             <button
@@ -633,7 +683,7 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
                     </td>
 
                     <td className="py-3 px-4 whitespace-nowrap">
-                      <div className="flex items-center gap-1">
+                      <div className="flex items-center gap-1 flex-wrap">
                         {msg.isInbox && (
                           <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-blue-100 text-blue-800 border border-blue-200">
                             INBOX
@@ -654,21 +704,54 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
                             ARCHIVE
                           </span>
                         )}
+                        {/* Native Category Pills */}
+                        {msg.labelIds?.includes('CATEGORY_UPDATES') && (
+                          <span className="px-1 py-0.2 rounded text-[9px] font-medium bg-slate-100 text-slate-600 border border-slate-200">
+                            Updates
+                          </span>
+                        )}
+                        {msg.labelIds?.includes('CATEGORY_PROMOTIONS') && (
+                          <span className="px-1 py-0.2 rounded text-[9px] font-medium bg-purple-50 text-purple-700 border border-purple-200">
+                            Promotions
+                          </span>
+                        )}
+                        {msg.labelIds?.includes('CATEGORY_SOCIAL') && (
+                          <span className="px-1 py-0.2 rounded text-[9px] font-medium bg-sky-50 text-sky-700 border border-sky-200">
+                            Social
+                          </span>
+                        )}
+                        {msg.labelIds?.includes('CATEGORY_PERSONAL') && (
+                          <span className="px-1 py-0.2 rounded text-[9px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            Primary
+                          </span>
+                        )}
                       </div>
                     </td>
 
                     <td className="py-3 px-4 whitespace-nowrap">
-                      <span
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider ${
-                          msg.folder === 'spam'
-                            ? 'bg-red-50 text-red-700 border border-red-200'
-                            : msg.folder === 'genuine'
-                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            : 'bg-amber-50 text-amber-700 border border-amber-200'
-                        }`}
-                      >
-                        {msg.folder === 'spam' ? 'Threat' : msg.folder === 'genuine' ? 'Genuine' : 'Review'}
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider ${
+                            msg.folder === 'spam'
+                              ? 'bg-red-50 text-red-700 border border-red-200'
+                              : msg.folder === 'genuine'
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-amber-50 text-amber-700 border border-amber-200'
+                          }`}
+                        >
+                          {msg.folder === 'spam' ? 'Threat' : msg.folder === 'genuine' ? 'Genuine' : 'Review'}
+                        </span>
+                        {msg.analysisStatus === 'pending' && (
+                          <span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-slate-100 text-slate-600 border border-slate-200">
+                            Pending
+                          </span>
+                        )}
+                        {msg.analysisStatus === 'failed' && (
+                          <span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-rose-100 text-rose-700 border border-rose-200">
+                            Failed
+                          </span>
+                        )}
+                      </div>
                     </td>
 
                     <td className="py-3 px-4 whitespace-nowrap text-slate-500 text-[11px]">

@@ -309,7 +309,12 @@ def get_gmail_status(
             ).order_by(desc(GmailAccountModel.updated_at)).first()
         if not account:
             # Fallback to active system account if no user-specific account exists yet
-            account = db.query(GmailAccountModel).filter(GmailAccountModel.is_active == True).order_by(desc(GmailAccountModel.updated_at)).first()
+            account = db.query(GmailAccountModel).filter(
+                GmailAccountModel.is_active == True
+            ).order_by(
+                desc(GmailAccountModel.total_messages_synced),
+                desc(GmailAccountModel.updated_at)
+            ).first()
 
     client_id_configured = bool(settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET)
 
@@ -333,10 +338,18 @@ def get_gmail_status(
     genuine_count = base_query.filter(GmailSyncedMessageModel.folder == "genuine").count()
     review_count = base_query.filter(GmailSyncedMessageModel.folder == "review").count()
 
-    # Native Gmail folder location counts (Primary Inbox, Spam, Trash)
+    # Native Gmail folder location counts (Primary Inbox, Spam, Trash, Archive)
     gmail_inbox_count = base_query.filter(GmailSyncedMessageModel.is_inbox == True).count()
     gmail_spam_count = base_query.filter(GmailSyncedMessageModel.is_spam == True).count()
     gmail_trash_count = base_query.filter(GmailSyncedMessageModel.is_trash == True).count()
+    gmail_archived_count = base_query.filter(
+        GmailSyncedMessageModel.is_inbox == False,
+        GmailSyncedMessageModel.is_spam == False,
+        GmailSyncedMessageModel.is_trash == False
+    ).count()
+    pending_analysis_count = base_query.filter(GmailSyncedMessageModel.analysis_status == "pending").count()
+    failed_analysis_count = base_query.filter(GmailSyncedMessageModel.analysis_status == "failed").count()
+    completed_analysis_count = base_query.filter(GmailSyncedMessageModel.analysis_status == "completed").count()
 
     if not account or not account.is_active:
         return {
@@ -350,6 +363,10 @@ def get_gmail_status(
             "inboxCount": gmail_inbox_count,
             "gmailSpamCount": gmail_spam_count,
             "trashCount": gmail_trash_count,
+            "archivedCount": gmail_archived_count,
+            "pendingAnalysisCount": pending_analysis_count,
+            "failedAnalysisCount": failed_analysis_count,
+            "completedAnalysisCount": completed_analysis_count,
             "syncStatus": account.sync_status if account else "idle",
             "lastSyncTime": account.last_sync_time.isoformat() if (account and account.last_sync_time) else None,
             "copyOnlyMode": True
@@ -366,6 +383,10 @@ def get_gmail_status(
         "inboxCount": gmail_inbox_count,
         "gmailSpamCount": gmail_spam_count,
         "trashCount": gmail_trash_count,
+        "archivedCount": gmail_archived_count,
+        "pendingAnalysisCount": pending_analysis_count,
+        "failedAnalysisCount": failed_analysis_count,
+        "completedAnalysisCount": completed_analysis_count,
         "syncStatus": account.sync_status,
         "lastSyncTime": account.last_sync_time.isoformat() if account.last_sync_time else None,
         "copyOnlyMode": True
@@ -478,14 +499,25 @@ def list_synced_messages(
     else:
         # Default to messages belonging to the current user's accounts
         user_account_ids = [a.id for a in db.query(GmailAccountModel.id).filter(GmailAccountModel.user_id == current_user_id).all()]
+        if not user_account_ids and getattr(settings, "ENVIRONMENT", "development").lower() != "production":
+            # In development fallback mode, align with active system account
+            active_acc = db.query(GmailAccountModel).filter(
+                GmailAccountModel.is_active == True
+            ).order_by(
+                desc(GmailAccountModel.total_messages_synced),
+                desc(GmailAccountModel.updated_at)
+            ).first()
+            if active_acc:
+                user_account_ids = [active_acc.id]
+
         if user_account_ids:
             query = query.filter(GmailSyncedMessageModel.account_id.in_(user_account_ids))
         else:
             query = query.filter(GmailSyncedMessageModel.user_id == current_user_id)
 
-    # 1. Native Location Filter (Inbox, Spam, Trash, All)
+    # 1. Native Location Filter (Inbox, Spam, Trash, Archive, All)
     loc = (location or "").lower().strip()
-    if not loc and folder and folder.lower() in ("inbox", "gmail_spam", "trash", "all"):
+    if not loc and folder and folder.lower() in ("inbox", "spam", "gmail_spam", "trash", "archive", "archived", "all"):
         loc = folder.lower()
 
     if loc == "inbox":
@@ -494,6 +526,12 @@ def list_synced_messages(
         query = query.filter(GmailSyncedMessageModel.is_spam == True)
     elif loc == "trash":
         query = query.filter(GmailSyncedMessageModel.is_trash == True)
+    elif loc in ("archive", "archived"):
+        query = query.filter(
+            GmailSyncedMessageModel.is_inbox == False,
+            GmailSyncedMessageModel.is_spam == False,
+            GmailSyncedMessageModel.is_trash == False
+        )
 
     # 2. TRACE-X Security Verdict Filter ('spam', 'genuine', 'review')
     if folder and folder in ("spam", "genuine", "review") and loc not in ("spam", "gmail_spam"):
@@ -516,6 +554,38 @@ def list_synced_messages(
         "offset": offset,
         "messages": [m.to_dict() for m in messages]
     }
+
+@router.post("/reanalyze")
+async def trigger_reanalysis(
+    message_id: Optional[str] = Query(None, description="Optional specific message ID to re-analyze"),
+    account_id: Optional[int] = Query(None, description="Optional account ID filter"),
+    current_user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db)
+):
+    """
+    Trigger deep AI threat reanalysis for messages of the active connected Gmail account.
+    Preserves original Gmail labels, raw evidence files, and case records.
+    """
+    if account_id is not None:
+        account = db.query(GmailAccountModel).filter(
+            GmailAccountModel.id == account_id,
+            GmailAccountModel.user_id == current_user_id
+        ).first()
+        if not account:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account not found or access denied.")
+    else:
+        account = db.query(GmailAccountModel).filter(
+            GmailAccountModel.is_active == True,
+            GmailAccountModel.user_id == current_user_id
+        ).order_by(desc(GmailAccountModel.updated_at)).first()
+        if not account:
+            account = db.query(GmailAccountModel).filter(GmailAccountModel.is_active == True).order_by(desc(GmailAccountModel.updated_at)).first()
+
+    if not account:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No active Gmail account connected.")
+
+    res = await GmailService.reanalyze_messages(account=account, db=db, message_id=message_id)
+    return res
 
 @router.get("/folders/spam")
 def get_spam_folder(

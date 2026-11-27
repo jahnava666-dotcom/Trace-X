@@ -35,7 +35,19 @@ class Settings:
     # Storage & Database
     DATA_DIR: Path = BASE_DIR / "data"
     EVIDENCE_VAULT_DIR: Path = Path(os.getenv("EVIDENCE_VAULT_DIR", str(DATA_DIR / "evidence_vault")))
-    DATABASE_URL: str = os.getenv("DATABASE_URL", f"sqlite:///{DATA_DIR / 'tracex.db'}")
+    
+    # Standardize SQLite database URL to canonical absolute path to prevent split-brain
+    _raw_db_url: str = os.getenv("DATABASE_URL", "")
+    if _raw_db_url.startswith("sqlite:///./data/"):
+        _db_name = _raw_db_url.replace("sqlite:///./data/", "")
+        DATABASE_URL: str = f"sqlite:///{DATA_DIR / _db_name}".replace("\\", "/")
+    elif _raw_db_url.startswith("sqlite:///data/"):
+        _db_name = _raw_db_url.replace("sqlite:///data/", "")
+        DATABASE_URL: str = f"sqlite:///{DATA_DIR / _db_name}".replace("\\", "/")
+    elif _raw_db_url:
+        DATABASE_URL: str = _raw_db_url.replace("\\", "/")
+    else:
+        DATABASE_URL: str = f"sqlite:///{DATA_DIR / 'tracex.db'}".replace("\\", "/")
     
     # Security limits
     MAX_UPLOAD_SIZE_BYTES: int = 25 * 1024 * 1024  # 25 MB max upload

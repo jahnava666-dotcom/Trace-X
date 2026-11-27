@@ -675,5 +675,83 @@ class TestGmailIntegration(unittest.TestCase):
         self.db.delete(account)
         self.db.commit()
 
+    def test_reanalyze_endpoint_and_archived_location(self):
+        """
+        Verify:
+        1. Querying location='archive' retrieves only messages with no inbox/spam/trash labels.
+        2. POST /api/gmail/reanalyze safely updates analysis status, risk score, and verdict
+           without duplicating messages or modifying original Gmail labels.
+        """
+        account = GmailAccountModel(
+            user_id="reanalyze-test-analyst",
+            email="reanalyze.test@example.com",
+            encrypted_access_token=encrypt_token("mock_reanalyze_token"),
+            is_active=True
+        )
+        self.db.add(account)
+        self.db.commit()
+        self.db.refresh(account)
+
+        # 1. Create an archived message (no INBOX, SPAM, or TRASH labels)
+        archived_msg = GmailSyncedMessageModel(
+            id=f"gmsg_{account.id}_arch_01",
+            gmail_message_id="arch_01",
+            account_id=account.id,
+            user_id=account.user_id,
+            sender="newsletter@updates.org",
+            subject="Archived Monthly Digest",
+            date="2026-11-20",
+            label_ids=["CATEGORY_UPDATES"],
+            is_inbox=False,
+            is_spam=False,
+            is_trash=False,
+            is_archived=True,
+            folder="review",
+            risk_score=10,
+            verdict="Review Required",
+            analysis_status="pending"
+        )
+        self.db.add(archived_msg)
+        self.db.commit()
+
+        from app.core.security import create_access_token
+        valid_auth_token = create_access_token(user_id=account.user_id, role="analyst")
+
+        # Query via location='archive'
+        res_arch = self.client.get(
+            f"/api/gmail/messages?location=archive&account_id={account.id}",
+            headers={"Authorization": f"Bearer {valid_auth_token}"}
+        )
+        self.assertEqual(res_arch.status_code, 200)
+        arch_data = res_arch.json()
+        self.assertEqual(arch_data["total"], 1)
+        self.assertEqual(arch_data["messages"][0]["id"], archived_msg.id)
+        self.assertTrue(arch_data["messages"][0]["isArchived"])
+        self.assertFalse(arch_data["messages"][0]["isInbox"])
+
+        # Test POST /api/gmail/reanalyze
+        reanalyze_res = self.client.post(
+            f"/api/gmail/reanalyze?account_id={account.id}",
+            headers={"Authorization": f"Bearer {valid_auth_token}"}
+        )
+        self.assertEqual(reanalyze_res.status_code, 200)
+        reanalyze_data = reanalyze_res.json()
+        self.assertTrue(reanalyze_data["success"])
+        self.assertGreaterEqual(reanalyze_data["analyzedCount"], 1)
+
+        # Verify database record updated analysis_status to 'completed' and preserved original labels
+        self.db.refresh(archived_msg)
+        self.assertEqual(archived_msg.analysis_status, "completed")
+        self.assertFalse(archived_msg.is_inbox)
+        self.assertFalse(archived_msg.is_spam)
+        self.assertFalse(archived_msg.is_trash)
+        self.assertTrue(archived_msg.is_archived)
+        self.assertEqual(archived_msg.label_ids, ["CATEGORY_UPDATES"])
+
+        # Clean up
+        self.db.delete(archived_msg)
+        self.db.delete(account)
+        self.db.commit()
+
 if __name__ == "__main__":
     unittest.main()

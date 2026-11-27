@@ -413,6 +413,12 @@ def init_db():
                     conn.execute(text("ALTER TABLE gmail_synced_messages ADD COLUMN is_spam BOOLEAN DEFAULT 0"))
                 if "is_trash" not in existing_cols:
                     conn.execute(text("ALTER TABLE gmail_synced_messages ADD COLUMN is_trash BOOLEAN DEFAULT 0"))
+                if "is_archived" not in existing_cols:
+                    conn.execute(text("ALTER TABLE gmail_synced_messages ADD COLUMN is_archived BOOLEAN DEFAULT 0"))
+                if "analysis_status" not in existing_cols:
+                    conn.execute(text("ALTER TABLE gmail_synced_messages ADD COLUMN analysis_status VARCHAR(32) DEFAULT 'completed'"))
+                if "analysis_timestamp" not in existing_cols:
+                    conn.execute(text("ALTER TABLE gmail_synced_messages ADD COLUMN analysis_timestamp DATETIME"))
                 conn.commit()
         except Exception as mig_err:
             print(f"[TRACE-X DB Migration Warning] {mig_err}")

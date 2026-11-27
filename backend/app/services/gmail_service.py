@@ -363,6 +363,7 @@ class GmailService:
                             # If label states changed in Gmail (e.g. moved to Spam or Trash or restored),
                             # update stored metadata idempotently without duplicate records
                             labels_changed = False
+                            is_arch = not (is_inbox or is_spam or is_trash)
                             if existing.label_ids != label_ids:
                                 existing.label_ids = label_ids
                                 labels_changed = True
@@ -374,6 +375,9 @@ class GmailService:
                                 labels_changed = True
                             if existing.is_trash != is_trash:
                                 existing.is_trash = is_trash
+                                labels_changed = True
+                            if existing.is_archived != is_arch:
+                                existing.is_archived = is_arch
                                 labels_changed = True
 
                             if labels_changed:
@@ -477,12 +481,15 @@ class GmailService:
                             is_inbox=is_inbox,
                             is_spam=is_spam,
                             is_trash=is_trash,
+                            is_archived=bool(not (is_inbox or is_spam or is_trash)),
                             folder=folder,
                             risk_score=case_dict["riskScore"],
                             verdict=display_verdict,
                             classification_reason=reason,
                             auth_summary=case_dict["auth"],
                             threat_indicators=case_dict["threatIntel"],
+                            analysis_status="completed",
+                            analysis_timestamp=datetime.utcnow(),
                             user_override=False
                         )
                         db.add(synced_msg)
@@ -541,6 +548,18 @@ class GmailService:
                 ))
 
                 db.commit()
+
+                # Calculate cumulative mailbox totals for this account
+                base_q = db.query(GmailSyncedMessageModel).filter(GmailSyncedMessageModel.account_id == account.id)
+                tot_synced = base_q.count()
+                c_inbox = base_q.filter(GmailSyncedMessageModel.is_inbox == True).count()
+                c_spam = base_q.filter(GmailSyncedMessageModel.is_spam == True).count()
+                c_trash = base_q.filter(GmailSyncedMessageModel.is_trash == True).count()
+                c_arch = base_q.filter(GmailSyncedMessageModel.is_archived == True).count()
+                c_threat = base_q.filter(GmailSyncedMessageModel.folder == "spam").count()
+                c_gen = base_q.filter(GmailSyncedMessageModel.folder == "genuine").count()
+                c_rev = base_q.filter(GmailSyncedMessageModel.folder == "review").count()
+
                 return {
                     "success": True,
                     "status": status_label,
@@ -551,9 +570,17 @@ class GmailService:
                     "messagesFound": len(msg_items),
                     "skippedCount": skipped_count,
                     "failedCount": failed_count,
-                    "spamCount": spam_count,
-                    "genuineCount": genuine_count,
-                    "reviewCount": review_count,
+                    "batchSpamCount": spam_count,
+                    "batchGenuineCount": genuine_count,
+                    "batchReviewCount": review_count,
+                    "totalSynced": tot_synced,
+                    "inboxCount": c_inbox,
+                    "gmailSpamCount": c_spam,
+                    "trashCount": c_trash,
+                    "archivedCount": c_arch,
+                    "spamCount": c_threat,
+                    "genuineCount": c_gen,
+                    "reviewCount": c_rev,
                     "warnings": warnings_list,
                     "message": detail_summary
                 }
@@ -587,6 +614,74 @@ class GmailService:
                 "reviewCount": 0,
                 "warnings": [str(e)]
             }
+
+    @staticmethod
+    async def reanalyze_messages(
+        account: GmailAccountModel,
+        db: Session,
+        message_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Re-run deep AI threat classification across stored emails for this account.
+        Preserves original Gmail labels, evidence items, and case references.
+        Updates verdict, risk_score, analysis_status, and analysis_timestamp.
+        """
+        query = db.query(GmailSyncedMessageModel).filter(GmailSyncedMessageModel.account_id == account.id)
+        if message_id:
+            query = query.filter(GmailSyncedMessageModel.id == message_id)
+        
+        messages_to_analyze = query.all()
+        analyzed_count = 0
+        failed_count = 0
+
+        for msg in messages_to_analyze:
+            try:
+                # If user manually overrode the classification, preserve analyst override
+                if msg.user_override and msg.user_corrected_folder:
+                    msg.analysis_status = "completed"
+                    msg.analysis_timestamp = datetime.utcnow()
+                    analyzed_count += 1
+                    continue
+
+                # Re-run rule-based + AI verdict evaluation
+                auth_summary = msg.auth_summary or {}
+                signals = msg.threat_indicators or []
+                folder, display_verdict, reason = GmailService.classify_email_verdict(
+                    risk_score=msg.risk_score or 0,
+                    verdict=msg.verdict or "Review Required",
+                    auth_summary=auth_summary,
+                    signals=signals
+                )
+                msg.folder = folder
+                msg.verdict = display_verdict
+                msg.classification_reason = reason
+                msg.analysis_status = "completed"
+                msg.analysis_timestamp = datetime.utcnow()
+                analyzed_count += 1
+            except Exception as e:
+                msg.analysis_status = "failed"
+                failed_count += 1
+                print(f"[TRACE-X Reanalysis Warning] Failed reanalyzing {msg.id}: {e}")
+
+        db.commit()
+
+        base_q = db.query(GmailSyncedMessageModel).filter(GmailSyncedMessageModel.account_id == account.id)
+        tot = base_q.count()
+        threat_count = base_q.filter(GmailSyncedMessageModel.folder == "spam").count()
+        genuine_count = base_q.filter(GmailSyncedMessageModel.folder == "genuine").count()
+        review_count = base_q.filter(GmailSyncedMessageModel.folder == "review").count()
+
+        return {
+            "success": True,
+            "analyzedCount": analyzed_count,
+            "failedCount": failed_count,
+            "pendingCount": 0,
+            "totalSynced": tot,
+            "spamCount": threat_count,
+            "genuineCount": genuine_count,
+            "reviewCount": review_count,
+            "message": f"Successfully re-analyzed {analyzed_count} emails ({failed_count} failed)."
+        }
 
 def email_hash_bytes(data: bytes) -> str:
     import hashlib

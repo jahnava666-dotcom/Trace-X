@@ -71,6 +71,7 @@ class GmailSyncedMessageModel(Base):
     is_inbox = Column(Boolean, default=True, index=True)
     is_spam = Column(Boolean, default=False, index=True)
     is_trash = Column(Boolean, default=False, index=True)
+    is_archived = Column(Boolean, default=False, index=True)
 
     # Classification & Triage (TRACE-X Security Verdict)
     folder = Column(String(32), default="review", index=True)  # 'spam' | 'genuine' | 'review'
@@ -79,6 +80,8 @@ class GmailSyncedMessageModel(Base):
     classification_reason = Column(Text, default="")
     auth_summary = Column(JSON, default=dict)
     threat_indicators = Column(JSON, default=list)
+    analysis_status = Column(String(32), default="completed", index=True)  # 'pending' | 'processing' | 'completed' | 'failed'
+    analysis_timestamp = Column(DateTime, nullable=True)
     
     # Analyst Override Audit Trail
     user_override = Column(Boolean, default=False)
@@ -88,6 +91,8 @@ class GmailSyncedMessageModel(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
     def to_dict(self):
+        has_att = bool(self.attachments_json and len(self.attachments_json) > 0)
+        is_arch = bool(self.is_archived or (not self.is_inbox and not self.is_spam and not self.is_trash))
         return {
             "id": self.id,
             "gmailMessageId": self.gmail_message_id,
@@ -105,16 +110,20 @@ class GmailSyncedMessageModel(Base):
             "bodyPlain": self.body_plain,
             "bodyHtml": self.body_html,
             "attachments": self.attachments_json or [],
+            "hasAttachments": has_att,
             "labelIds": self.label_ids or [],
             "isInbox": bool(self.is_inbox),
             "isSpam": bool(self.is_spam),
             "isTrash": bool(self.is_trash),
+            "isArchived": is_arch,
             "folder": self.folder,
             "riskScore": self.risk_score,
             "verdict": self.verdict,
             "classificationReason": self.classification_reason,
             "authSummary": self.auth_summary or {},
             "threatIndicators": self.threat_indicators or [],
+            "analysisStatus": self.analysis_status or "completed",
+            "analysisTimestamp": self.analysis_timestamp.isoformat() if self.analysis_timestamp else None,
             "userOverride": self.user_override,
             "userCorrectedFolder": self.user_corrected_folder,
             "correctionNotes": self.correction_notes,

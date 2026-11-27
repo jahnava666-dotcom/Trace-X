@@ -406,6 +406,9 @@ export interface GmailSyncedMessage {
   isInbox?: boolean;
   isSpam?: boolean;
   isTrash?: boolean;
+  isArchived?: boolean;
+  analysisStatus?: 'pending' | 'processing' | 'completed' | 'failed';
+  analysisTimestamp?: string | null;
   folder: 'spam' | 'genuine' | 'review';
   riskScore: number;
   verdict: ThreatVerdict;
@@ -432,6 +435,10 @@ export interface GmailStatusResponse {
   inboxCount?: number;
   gmailSpamCount?: number;
   trashCount?: number;
+  archivedCount?: number;
+  pendingAnalysisCount?: number;
+  failedAnalysisCount?: number;
+  completedAnalysisCount?: number;
   syncStatus: 'idle' | 'syncing' | 'paused' | 'error';
   lastSyncTime: string | null;
   copyOnlyMode: boolean;

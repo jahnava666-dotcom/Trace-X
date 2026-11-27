@@ -840,6 +840,31 @@ export const apiClient = {
     }
   },
 
+  // POST /api/gmail/reanalyze
+  reanalyzeGmailMessages: async (messageId?: string): Promise<{
+    success: boolean;
+    analyzedCount?: number;
+    failedCount?: number;
+    pendingCount?: number;
+    spamCount?: number;
+    genuineCount?: number;
+    reviewCount?: number;
+    message?: string;
+  }> => {
+    try {
+      const qs = messageId ? `?message_id=${encodeURIComponent(messageId)}` : '';
+      const res = await authFetch(`${API_BASE_URL}/api/gmail/reanalyze${qs}`, {
+        method: 'POST'
+      });
+      if (res.ok) {
+        return await res.json();
+      }
+      return { success: false, message: 'Reanalysis failed on server' };
+    } catch (err) {
+      return { success: false, message: err instanceof Error ? err.message : 'Network error during reanalysis' };
+    }
+  },
+
   // GET /api/gmail/sync-history
   getGmailSyncHistory: async (limit: number = 20): Promise<GmailSyncLog[]> => {
     try {
