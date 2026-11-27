@@ -5,16 +5,18 @@ import json
 import time
 import re
 import secrets
+from datetime import datetime
 from pathlib import Path
 from typing import Tuple, Optional, Dict, Any, Set
 
 from .config import settings
 
-# In-memory revocation set for invalidated session tokens (blacklist)
-_REVOKED_TOKENS: Set[str] = set()
+# In-memory fast cache for revoked tokens, backed persistently by RevokedTokenModel
+_REVOKED_CACHE: Set[str] = set()
 
 DEFAULT_WEAK_SECRETS = {
     "tracex-secret-key-32-chars-aes",
+    "tracex-session-signing-key-32-chars-hmac",
     "secret",
     "changeme",
     "12345678",
@@ -22,31 +24,56 @@ DEFAULT_WEAK_SECRETS = {
     "default-secret-key"
 }
 
-def validate_production_secret() -> str:
+def validate_production_keys() -> Tuple[str, str]:
     """
-    Validate that the server possesses a cryptographically robust secret.
-    In production environments, raises RuntimeError if secret is missing or weak (< 32 characters or default).
+    KEY SEPARATION & STRENGTH VALIDATION:
+    Ensures that GMAIL_TOKEN_ENCRYPTION_KEY (AES-256 Fernet) and
+    TRACE_X_SESSION_SIGNING_KEY (HMAC-SHA256) are distinct and robust.
+    
+    In production environments, raises RuntimeError if either key is missing or weak (< 32 characters or default).
     """
-    raw_key = getattr(settings, "GMAIL_TOKEN_ENCRYPTION_KEY", "").strip()
+    enc_key = getattr(settings, "GMAIL_TOKEN_ENCRYPTION_KEY", "").strip()
+    sign_key = getattr(settings, "TRACE_X_SESSION_SIGNING_KEY", "").strip()
     is_prod = getattr(settings, "ENVIRONMENT", "development").lower() == "production"
 
     if is_prod:
-        if not raw_key:
+        if not enc_key:
             raise RuntimeError(
-                "[FATAL SECURITY ERROR] GMAIL_TOKEN_ENCRYPTION_KEY is missing in production environment. "
-                "Refusing to boot insecurely."
+                "[FATAL SECURITY ERROR] GMAIL_TOKEN_ENCRYPTION_KEY is missing in production environment."
             )
-        if len(raw_key) < 32 or raw_key in DEFAULT_WEAK_SECRETS:
+        if len(enc_key) < 32 or enc_key in DEFAULT_WEAK_SECRETS:
             raise RuntimeError(
-                f"[FATAL SECURITY ERROR] GMAIL_TOKEN_ENCRYPTION_KEY in production is weak ({len(raw_key)} chars). "
-                "Production requires a strong persistent random secret of at least 32 characters."
+                f"[FATAL SECURITY ERROR] GMAIL_TOKEN_ENCRYPTION_KEY in production is weak ({len(enc_key)} chars). "
+                "Requires >= 32 characters."
             )
-    return raw_key or "tracex-secret-key-32-chars-aes"
+        if not sign_key:
+            raise RuntimeError(
+                "[FATAL SECURITY ERROR] TRACE_X_SESSION_SIGNING_KEY is missing in production environment. "
+                "Key separation requires a dedicated session signing key distinct from token encryption."
+            )
+        if len(sign_key) < 32 or sign_key in DEFAULT_WEAK_SECRETS:
+            raise RuntimeError(
+                f"[FATAL SECURITY ERROR] TRACE_X_SESSION_SIGNING_KEY in production is weak ({len(sign_key)} chars). "
+                "Requires >= 32 characters."
+            )
+        if enc_key == sign_key:
+            raise RuntimeError(
+                "[FATAL SECURITY ERROR] Key reuse detected! GMAIL_TOKEN_ENCRYPTION_KEY and "
+                "TRACE_X_SESSION_SIGNING_KEY must be distinct keys."
+            )
+
+    # In development: fallback to deterministic distinct keys if unset
+    if not sign_key:
+        sign_key = "tracex-session-signing-key-32-chars-hmac"
+    if not enc_key:
+        enc_key = "tracex-secret-key-32-chars-aes"
+
+    return enc_key, sign_key
 
 def _get_signing_key() -> bytes:
-    """Derive HMAC secret key from server configuration."""
-    key = validate_production_secret()
-    return key.encode("utf-8")
+    """Derive dedicated HMAC session signing key (Key Separation)."""
+    _, sign_key = validate_production_keys()
+    return sign_key.encode("utf-8")
 
 def create_access_token(user_id: str, role: str = "analyst", expires_in_seconds: int = 86400) -> str:
     """
@@ -68,8 +95,11 @@ def create_access_token(user_id: str, role: str = "analyst", expires_in_seconds:
     raw_signature = base64.urlsafe_b64encode(signature).decode("utf-8").rstrip("=")
     return f"{raw_payload}.{raw_signature}"
 
-def revoke_access_token(token: str) -> bool:
-    """Revoke an active session token, adding its jti or signature to the revocation blocklist."""
+def revoke_access_token(token: str, db=None) -> bool:
+    """
+    Revoke an active session token, recording its jti persistently in the database
+    and updating the in-memory lookup cache.
+    """
     if not token or "." not in token:
         return False
     try:
@@ -77,16 +107,50 @@ def revoke_access_token(token: str) -> bool:
         payload_bytes = base64.urlsafe_b64decode(raw_payload + "=" * (-len(raw_payload) % 4))
         payload = json.loads(payload_bytes.decode("utf-8"))
         jti = payload.get("jti")
+        user_id = payload.get("sub", "unknown")
+        exp_ts = payload.get("exp")
+        exp_dt = datetime.utcfromtimestamp(exp_ts) if exp_ts else None
+
         if jti:
-            _REVOKED_TOKENS.add(jti)
-        _REVOKED_TOKENS.add(raw_signature)
+            _REVOKED_CACHE.add(jti)
+        _REVOKED_CACHE.add(raw_signature)
+
+        # Persistent storage across worker processes and restarts
+        if db is not None and jti:
+            from ..models.auth import RevokedTokenModel
+            existing = db.query(RevokedTokenModel).filter(RevokedTokenModel.jti == jti).first()
+            if not existing:
+                db.add(RevokedTokenModel(
+                    jti=jti,
+                    token_signature=raw_signature,
+                    user_id=user_id,
+                    expires_at=exp_dt
+                ))
+                db.commit()
         return True
     except Exception:
         return False
 
-def verify_access_token(token: str) -> Optional[Dict[str, Any]]:
+def is_token_revoked(jti: Optional[str], raw_signature: str, db=None) -> bool:
+    """Check revocation status against fast cache and persistent shared database."""
+    if jti and jti in _REVOKED_CACHE:
+        return True
+    if raw_signature in _REVOKED_CACHE:
+        return True
+
+    # Check database persistence
+    if db is not None and jti:
+        from ..models.auth import RevokedTokenModel
+        found = db.query(RevokedTokenModel).filter(RevokedTokenModel.jti == jti).first()
+        if found:
+            _REVOKED_CACHE.add(jti)
+            return True
+
+    return False
+
+def verify_access_token(token: str, db=None) -> Optional[Dict[str, Any]]:
     """
-    Verify HMAC-SHA256 signature, expiration, and revocation status of a session token.
+    Verify HMAC-SHA256 signature, expiration, and persistent revocation status of a session token.
     Returns decoded payload if valid, None otherwise.
     """
     if not token or "." not in token:
@@ -94,21 +158,19 @@ def verify_access_token(token: str) -> Optional[Dict[str, Any]]:
     try:
         raw_payload, raw_signature = token.strip().split(".", 1)
         
-        # Check revocation list
-        if raw_signature in _REVOKED_TOKENS:
-            return None
-
         # Verify signature using constant-time comparison
         expected_sig = hmac.new(_get_signing_key(), raw_payload.encode("utf-8"), hashlib.sha256).digest()
         actual_sig = base64.urlsafe_b64decode(raw_signature + "=" * (-len(raw_signature) % 4))
         if not hmac.compare_digest(expected_sig, actual_sig):
             return None
         
-        # Decode and verify payload
+        # Decode payload
         payload_bytes = base64.urlsafe_b64decode(raw_payload + "=" * (-len(raw_payload) % 4))
         payload = json.loads(payload_bytes.decode("utf-8"))
-        
-        if payload.get("jti") in _REVOKED_TOKENS:
+        jti = payload.get("jti")
+
+        # Persistent revocation check
+        if is_token_revoked(jti, raw_signature, db=db):
             return None
 
         if "exp" in payload and time.time() > payload["exp"]:

@@ -104,26 +104,26 @@ def logout_session(
     db: Session = Depends(get_db)
 ):
     """
-    Invalidate active session token and revoke future reuse.
+    Invalidate active session token and persist revocation across workers and restarts.
     """
     if not authorization or not authorization.lower().startswith("bearer "):
         return {"success": True, "message": "No active session token to revoke."}
 
     token = authorization[7:].strip()
-    payload = verify_access_token(token)
+    payload = verify_access_token(token, db=db)
     if payload:
         user_id = payload.get("sub", "unknown")
-        revoke_access_token(token)
+        revoke_access_token(token, db=db)
         db.add(AuditLogModel(
             user_id=user_id,
             action="SESSION_TOKEN_REVOKED",
             resource_type="AUTH_SESSION",
             resource_id=user_id,
-            metadata_json={"revoked_token_sub": user_id}
+            metadata_json={"revoked_token_sub": user_id, "jti": payload.get("jti")}
         ))
         db.commit()
     else:
-        revoke_access_token(token)
+        revoke_access_token(token, db=db)
 
     return {"success": True, "message": "Session token successfully invalidated and revoked."}
 

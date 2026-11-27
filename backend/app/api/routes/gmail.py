@@ -43,7 +43,7 @@ def get_current_user_id(
         token = x_tracex_auth.strip()
 
     if token:
-        payload = verify_access_token(token)
+        payload = verify_access_token(token, db=db)
         if not payload or not payload.get("sub"):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -145,9 +145,12 @@ async def gmail_oauth_callback(
     now = datetime.utcnow()
     token_expiry = now + timedelta(seconds=expires_in)
 
+    # Resolve authentic user identity: use email address as canonical identity if not default
+    canonical_user = email_address if email_address and email_address != "unknown@gmail.com" else "analyst-default"
+
     if not account:
         account = GmailAccountModel(
-            user_id="analyst-default",
+            user_id=canonical_user,
             email=email_address,
             encrypted_access_token=encrypt_token(access_token),
             encrypted_refresh_token=encrypt_token(refresh_token) if refresh_token else None,
@@ -161,6 +164,7 @@ async def gmail_oauth_callback(
     else:
         account.is_active = True
         account.sync_status = "idle"
+        account.user_id = canonical_user
         account.encrypted_access_token = encrypt_token(access_token)
         if refresh_token:
             account.encrypted_refresh_token = encrypt_token(refresh_token)
@@ -184,8 +188,12 @@ async def gmail_oauth_callback(
     except Exception as e:
         print(f"[TRACE-X Gmail Initial Sync Warning] {e}")
 
-    # Redirect to Frontend Mailbox tab
-    return RedirectResponse(url="http://localhost:5173/?tab=mailbox&connected=true")
+    # Issue secure signed session token for the newly connected user
+    session_token = create_access_token(user_id=canonical_user, role="analyst", expires_in_seconds=86400)
+
+    # Redirect to Frontend Mailbox tab with authenticated session token
+    redirect_target = f"http://localhost:5173/?tab=mailbox&connected=true&auth_token={session_token}"
+    return RedirectResponse(url=redirect_target)
 
 @router.get("/status")
 def get_gmail_status(
