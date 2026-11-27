@@ -33,6 +33,16 @@ async def analyze_email_endpoint(
             case_dict = demo_case.to_dict()
             case_dict["isSimulatedDemo"] = True
             return case_dict
+        else:
+            # If demo case not in DB, seed it via init_db logic so it's guaranteed present
+            from ...db.init_db import CASE_1024_SEED
+            demo_obj = CaseModel(**CASE_1024_SEED)
+            demo_obj.is_simulated_demo = True
+            db.add(demo_obj)
+            db.commit()
+            case_dict = demo_obj.to_dict()
+            case_dict["isSimulatedDemo"] = True
+            return case_dict
 
     # 2. Extract content
     file_bytes: bytes = b""
@@ -66,50 +76,95 @@ async def analyze_email_endpoint(
             detail=f"Forensic parsing engine exception: {str(err)}"
         )
 
-    # 4. Persist Investigation Case to Database
-    db_case = CaseModel(
-        case_id=case_dict["caseId"],
-        email=case_dict["email"],
-        date=case_dict["date"],
-        received_time=case_dict["receivedTime"],
-        subject=case_dict["subject"],
-        from_address=case_dict["from"],
-        reply_to=case_dict.get("replyTo", ""),
-        return_path=case_dict.get("returnPath", ""),
-        message_id=case_dict.get("messageId", ""),
-        risk_score=case_dict["riskScore"],
-        verdict=case_dict["verdict"],
-        summary=case_dict["summary"],
-        status=case_dict["status"],
-        assigned_analyst=case_dict["assignedAnalyst"],
-        auth=case_dict["auth"],
-        signals=case_dict["signals"],
-        infrastructure_hops=case_dict["infrastructureHops"],
-        primary_infrastructure=case_dict["primaryInfrastructure"],
-        timeline=case_dict["timeline"],
-        threat_intel=case_dict["threatIntel"],
-        iocs=case_dict["iocs"],
-        recommended_actions=case_dict["recommendedActions"],
-        raw_headers=case_dict.get("rawHeaders", ""),
-        is_simulated_demo=False,
-        geo_metadata=case_dict.get("geoMetadata", {})
-    )
-    db.add(db_case)
+    # 4. Persist or Update Investigation Case to Database (Prevent accidental duplicate primary key)
+    existing_case = db.query(CaseModel).filter(CaseModel.case_id == case_dict["caseId"]).first()
+    if existing_case:
+        # Update existing record
+        for k, v in {
+            "email": case_dict["email"],
+            "date": case_dict["date"],
+            "received_time": case_dict["receivedTime"],
+            "subject": case_dict["subject"],
+            "from_address": case_dict["from"],
+            "reply_to": case_dict.get("replyTo", ""),
+            "return_path": case_dict.get("returnPath", ""),
+            "message_id": case_dict.get("messageId", ""),
+            "risk_score": case_dict["riskScore"],
+            "verdict": case_dict["verdict"],
+            "summary": case_dict["summary"],
+            "status": case_dict["status"],
+            "assigned_analyst": case_dict["assignedAnalyst"],
+            "auth": case_dict["auth"],
+            "signals": case_dict["signals"],
+            "infrastructure_hops": case_dict["infrastructureHops"],
+            "primary_infrastructure": case_dict["primaryInfrastructure"],
+            "timeline": case_dict["timeline"],
+            "threat_intel": case_dict["threatIntel"],
+            "iocs": case_dict["iocs"],
+            "recommended_actions": case_dict["recommendedActions"],
+            "raw_headers": case_dict.get("rawHeaders", ""),
+            "is_simulated_demo": False,
+            "geo_metadata": case_dict.get("geoMetadata", {})
+        }.items():
+            setattr(existing_case, k, v)
+        db_case = existing_case
+    else:
+        db_case = CaseModel(
+            case_id=case_dict["caseId"],
+            email=case_dict["email"],
+            date=case_dict["date"],
+            received_time=case_dict["receivedTime"],
+            subject=case_dict["subject"],
+            from_address=case_dict["from"],
+            reply_to=case_dict.get("replyTo", ""),
+            return_path=case_dict.get("returnPath", ""),
+            message_id=case_dict.get("messageId", ""),
+            risk_score=case_dict["riskScore"],
+            verdict=case_dict["verdict"],
+            summary=case_dict["summary"],
+            status=case_dict["status"],
+            assigned_analyst=case_dict["assignedAnalyst"],
+            auth=case_dict["auth"],
+            signals=case_dict["signals"],
+            infrastructure_hops=case_dict["infrastructureHops"],
+            primary_infrastructure=case_dict["primaryInfrastructure"],
+            timeline=case_dict["timeline"],
+            threat_intel=case_dict["threatIntel"],
+            iocs=case_dict["iocs"],
+            recommended_actions=case_dict["recommendedActions"],
+            raw_headers=case_dict.get("rawHeaders", ""),
+            is_simulated_demo=False,
+            geo_metadata=case_dict.get("geoMetadata", {})
+        )
+        db.add(db_case)
 
     # 5. Automatically Store Raw Captured Evidence Payload in Private Vault
     try:
+        evidence_ext = ".msg" if (filename and filename.lower().endswith(".msg")) else (".eml" if (filename and filename.lower().endswith(".eml")) else ".txt")
+        evidence_label = "Outlook MSG Artifact" if evidence_ext == ".msg" else ("RFC-822 EML File" if evidence_ext == ".eml" else "Raw RFC-822 Header Artifact")
         store_evidence_file(
             db=db,
             file_bytes=file_bytes,
             filename=filename,
             investigation_id=case_dict["caseId"],
-            evidence_type="RFC-822 EML File" if filename.endswith(".eml") else "Captured Message Artifact",
-            description=f"Raw evidence payload captured for {case_dict['caseId']}"
+            evidence_type=evidence_label,
+            description=f"Raw forensic evidence artifact captured for {case_dict['caseId']}"
         )
     except Exception as e:
         print(f"[TRACE-X] Non-fatal evidence vault write warning: {e}")
 
-    # 6. Record IOCs into threat intelligence pool
+    # 6. Automatically generate initial audit-compliant Forensic Report
+    try:
+        from ...services.report_generator import generate_case_report
+        generate_case_report(
+            db=db,
+            case_data=case_dict,
+            report_format="PDF"
+        )
+    except Exception as e:
+        print(f"[TRACE-X] Non-fatal initial report generation notice: {e}")
+
+    # 7. Record IOCs into threat intelligence pool
     for ind in case_dict.get("threatIntel", []):
         try:
             db.add(ThreatIndicatorModel(

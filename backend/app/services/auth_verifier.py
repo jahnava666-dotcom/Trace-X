@@ -124,6 +124,34 @@ def verify_dkim(raw_headers: str) -> Dict[str, Any]:
     dkim_sig_match = re.search(r"DKIM-Signature:\s*([^;]+(?:;[^;]+)+)", raw_headers, re.IGNORECASE)
     auth_res_dkim_match = re.search(r"dkim=([a-zA-Z]+)", raw_headers, re.IGNORECASE)
 
+    # Check upstream Authentication-Results header evaluation first if present
+    if auth_res_dkim_match:
+        upstream = auth_res_dkim_match.group(1).upper()
+        d_match = re.search(r"header\.i=@?([a-zA-Z0-9.-]+)", raw_headers, re.IGNORECASE)
+        domain = d_match.group(1) if d_match else None
+        if not domain and dkim_sig_match:
+            d_m = re.search(r"d=([a-zA-Z0-9.-]+)", dkim_sig_match.group(1))
+            if d_m: domain = d_m.group(1)
+
+        if "PASS" in upstream:
+            return {
+                "status": "PASS",
+                "label": "DKIM: PASS",
+                "summary": f"Cryptographic DKIM signature verified for domain '{domain or 'sender'}'.",
+                "technicalDetails": f"DKIM verified by MTA gateway. Domain: {domain or 'origin'}.",
+                "recordFound": f"v=DKIM1; d={domain or 'sender'}; (Border evaluated: {upstream})",
+                "verificationSource": "header_telemetry"
+            }
+        elif "FAIL" in upstream or "PERMERROR" in upstream:
+            return {
+                "status": "FAIL",
+                "label": "DKIM: FAIL",
+                "summary": "DKIM cryptographic signature verification failed.",
+                "technicalDetails": f"Upstream MTA reported dkim={upstream}.",
+                "recordFound": f"v=DKIM1; (Border evaluated: {upstream})",
+                "verificationSource": "header_telemetry"
+            }
+
     if not dkim_sig_match:
         return {
             "status": "NONE",

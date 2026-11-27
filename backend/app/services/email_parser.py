@@ -28,10 +28,48 @@ def parse_raw_email_input(
     raw_text: Optional[str] = None
 ) -> EmailMessage:
     """
-    Parse raw email bytes, .eml file, or pasted raw RFC-822 text into standard EmailMessage.
-    Handles folded headers, malformed headers, and MIME multipart payloads.
+    Parse raw email bytes, .eml file, Outlook .msg file, or pasted raw RFC-822 text into standard EmailMessage.
+    Handles Outlook MSG Compound binary format, folded headers, malformed headers, and MIME multipart payloads.
     """
     if content:
+        # Check if content is an Outlook MSG file (Compound File Binary Format / OLE magic)
+        ole_magic = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+        if content.startswith(ole_magic):
+            try:
+                import extract_msg
+                msg_obj = extract_msg.Message(content)
+                eml_msg = msg_obj.asEmailMessage()
+                msg_obj.close()
+                return eml_msg
+            except Exception as e:
+                # If asEmailMessage fails, build EmailMessage manually from extract_msg fields
+                try:
+                    import extract_msg
+                    msg_obj = extract_msg.Message(content)
+                    eml_msg = EmailMessage(policy=policy.default)
+                    if msg_obj.subject:
+                        eml_msg["Subject"] = msg_obj.subject
+                    if msg_obj.sender:
+                        eml_msg["From"] = msg_obj.sender
+                    if msg_obj.to:
+                        eml_msg["To"] = msg_obj.to
+                    if msg_obj.cc:
+                        eml_msg["Cc"] = msg_obj.cc
+                    if msg_obj.date:
+                        eml_msg["Date"] = str(msg_obj.date)
+                    if msg_obj.messageId:
+                        eml_msg["Message-ID"] = msg_obj.messageId
+                    if msg_obj.header:
+                        for k, v in msg_obj.header.items():
+                            if k not in eml_msg:
+                                eml_msg[k] = str(v)
+                    body_text = msg_obj.body or ""
+                    eml_msg.set_content(body_text)
+                    msg_obj.close()
+                    return eml_msg
+                except Exception as inner_e:
+                    pass
+
         try:
             return email.message_from_bytes(content, policy=policy.default)
         except Exception:
@@ -1049,13 +1087,17 @@ async def parse_and_analyze_email(
     if raw_text and not content:
         content = raw_text.encode("utf-8", errors="ignore")
 
-    msg: EmailMessage = email.message_from_bytes(content, policy=policy.default)
+    msg: EmailMessage = parse_raw_email_input(content=content, raw_text=raw_text)
     raw_headers_str = ""
 
     # Reconstruct raw headers
     header_lines = []
-    for k, v in msg.raw_items():
-        header_lines.append(f"{k}: {v}")
+    try:
+        for k, v in msg.raw_items():
+            header_lines.append(f"{k}: {v}")
+    except Exception:
+        for k in msg.keys():
+            header_lines.append(f"{k}: {msg[k]}")
     raw_headers_str = "\n".join(header_lines)
 
     subject = msg.get("Subject", "Uploaded Forensic File Investigation")

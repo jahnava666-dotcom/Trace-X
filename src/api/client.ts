@@ -147,37 +147,29 @@ export const apiClient = {
       };
     }
 
-    try {
-      const formData = new FormData();
-      if (input.file) {
-        formData.append('file', input.file);
-      }
-      if (input.rawText) {
-        formData.append('rawText', input.rawText);
-      }
+    const formData = new FormData();
+    if (input.file) {
+      formData.append('file', input.file);
+    }
+    if (input.rawText) {
+      formData.append('rawText', input.rawText);
+    }
 
-      const res = await fetch(`${API_BASE_URL}/api/analyze-email`, {
-        method: 'POST',
-        body: formData
-      });
+    const res = await fetch(`${API_BASE_URL}/api/analyze-email`, {
+      method: 'POST',
+      body: formData
+    });
 
-      if (res.ok) {
-        const caseResult: EmailInvestigationCase = await res.json();
-        return caseResult;
-      } else {
-        const errorData = await res.json().catch(() => ({}));
-        throw new Error(errorData.detail || `Server returned HTTP ${res.status}`);
-      }
-    } catch (err) {
-      console.warn('[TRACE-X] Direct API email analysis failed, falling back to local simulation:', err);
-      // Fallback only if backend is disconnected
-      return {
-        ...CASE_1024,
-        caseId: `CASE-${Math.floor(1000 + Math.random() * 9000)}`,
-        date: new Date().toLocaleString(),
-        subject: input.file?.name.replace(/\.[^/.]+$/, '') || 'Manual Offline Analysis',
-        isSimulatedDemo: true
-      };
+    if (res.ok) {
+      const caseResult: EmailInvestigationCase = await res.json();
+      return caseResult;
+    } else {
+      let detailMsg = `Server returned HTTP ${res.status}`;
+      try {
+        const errorData = await res.json();
+        if (errorData?.detail) detailMsg = errorData.detail;
+      } catch {}
+      throw new Error(detailMsg);
     }
   },
 

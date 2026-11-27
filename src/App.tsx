@@ -166,9 +166,16 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleUseDemoEmail = () => {
-    pendingAnalysisRef.current = { ...CASE_1024, isSimulatedDemo: true };
+  const handleUseDemoEmail = async () => {
+    setAnalysisError(null);
     setCurrentView('analyzing');
+    try {
+      const demoResult = await apiClient.analyzeEmail({ isDemo: true });
+      pendingAnalysisRef.current = { ...demoResult, isSimulatedDemo: true };
+    } catch (err: any) {
+      console.warn('[TRACE-X] Error loading backend demo case:', err);
+      pendingAnalysisRef.current = { ...CASE_1024, isSimulatedDemo: true };
+    }
   };
 
   const handleAnalysisAnimationComplete = () => {

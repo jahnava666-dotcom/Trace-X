@@ -203,11 +203,61 @@ def sanitize_filename(filename: str) -> str:
     return clean[:120] if clean else "evidence_artifact.bin"
 
 def validate_file_payload(filename: str, content: bytes, max_size: int = 25 * 1024 * 1024) -> Tuple[bool, str]:
-    """Validate file size and structure."""
+    """
+    Validate file size, extension, and actual binary content.
+    Rejects empty, oversized, unsupported, corrupted, and renamed invalid files.
+    """
     if len(content) > max_size:
         return False, f"File size exceeds maximum allowed threshold of {max_size // (1024 * 1024)} MB."
     if len(content) == 0:
         return False, "Uploaded file payload is empty."
+
+    lower_name = (filename or "").lower().strip()
+    valid_exts = (".eml", ".msg", ".txt", ".rfc822")
+    if not any(lower_name.endswith(ext) for ext in valid_exts):
+        return False, f"Unsupported file type '{filename}'. Only .eml, .msg, and raw header (.txt) files are accepted."
+
+    # Validate Outlook MSG binary structure (Compound File Binary Format / OLE magic bytes)
+    if lower_name.endswith(".msg"):
+        ole_magic = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+        if not content.startswith(ole_magic):
+            return False, "Invalid or corrupted MSG file: does not contain valid Outlook Compound Document header."
+        try:
+            import olefile
+            import io
+            if not olefile.isOleFile(io.BytesIO(content)):
+                return False, "Malformed Outlook MSG file: OLE structure verification failed."
+        except Exception as e:
+            return False, f"Corrupted MSG file structure: {str(e)}"
+
+    # Validate RFC 822 / EML / Header text files
+    if lower_name.endswith((".eml", ".txt", ".rfc822")):
+        # Check that it's not a renamed binary or image file (e.g. PE exe, ELF, ZIP, PNG, JPEG, PDF)
+        disallowed_binaries = (
+            (b"MZ", "Windows Executable (PE)"),
+            (b"\x7fELF", "ELF Binary"),
+            (b"PK\x03\x04", "ZIP / Compressed Archive"),
+            (b"\x89PNG\r\n\x1a\n", "PNG Image"),
+            (b"\xff\xd8\xff", "JPEG Image"),
+            (b"%PDF-", "PDF Document")
+        )
+        for sig, name in disallowed_binaries:
+            if content.startswith(sig):
+                return False, f"Invalid email file: file is actually a {name}, not an RFC-822 email."
+
+        # Verify minimal RFC 822 header formatting or readable text
+        try:
+            sample = content[:4096].decode("utf-8", errors="replace")
+            # Must contain at least one standard email header pattern or readable ASCII lines
+            header_pattern = re.compile(r"^(From|To|Subject|Date|Received|Return-Path|Message-ID|MIME-Version|Authentication-Results):", re.IGNORECASE | re.MULTILINE)
+            if not header_pattern.search(sample) and not ("@" in sample and ":" in sample):
+                # Also check if it's plain text without headers
+                ascii_ratio = sum(1 for c in content[:1024] if 32 <= c <= 126 or c in (9, 10, 13)) / min(len(content), 1024)
+                if ascii_ratio < 0.70:
+                    return False, "Corrupted or non-text email content: file contains unreadable binary data."
+        except Exception as e:
+            return False, f"Malformed email file text encoding: {str(e)}"
+
     return True, "Valid"
 
 # Digital Forensic Legal Caveat

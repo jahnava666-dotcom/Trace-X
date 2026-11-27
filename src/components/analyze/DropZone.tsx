@@ -1,5 +1,5 @@
 import React, { useState, useRef } from 'react';
-import { UploadCloud, FileText, Sparkles, ShieldAlert, AlertCircle, FileCode, CheckCircle2, X } from 'lucide-react';
+import { UploadCloud, FileText, Sparkles, ShieldAlert, AlertCircle, FileCode, CheckCircle2, X, Trash2, ArrowRight, Loader2 } from 'lucide-react';
 
 interface DropZoneProps {
   onStartAnalysis: (file?: File, rawText?: string, isDemo?: boolean) => void;
@@ -7,6 +7,9 @@ interface DropZoneProps {
   errorMessage?: string | null;
   onClearError?: () => void;
 }
+
+const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB
+const SUPPORTED_EXTS = ['.eml', '.msg', '.txt', '.rfc822'];
 
 export const DropZone: React.FC<DropZoneProps> = ({
   onStartAnalysis,
@@ -18,7 +21,41 @@ export const DropZone: React.FC<DropZoneProps> = ({
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [activeTab, setActiveTab] = useState<'upload' | 'paste'>('upload');
   const [pastedHeaders, setPastedHeaders] = useState('');
+  const [localValidationWarning, setLocalValidationWarning] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const clearSelectedFile = (e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    setSelectedFile(null);
+    setLocalValidationWarning(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
+  const handleValidateAndSetFile = (file: File) => {
+    setLocalValidationWarning(null);
+    if (onClearError) onClearError();
+
+    if (file.size === 0) {
+      setLocalValidationWarning('Selected file is empty (0 bytes). Please select a valid email file.');
+      return;
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setLocalValidationWarning(`File size (${(file.size / (1024 * 1024)).toFixed(1)} MB) exceeds maximum allowed limit of 25 MB.`);
+      return;
+    }
+
+    const lowerName = file.name.toLowerCase();
+    const isSupported = SUPPORTED_EXTS.some(ext => lowerName.endsWith(ext));
+    if (!isSupported) {
+      setLocalValidationWarning(`Unsupported file format. Please upload an .eml, .msg, or raw header .txt file.`);
+      return;
+    }
+
+    setSelectedFile(file);
+  };
 
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
@@ -34,23 +71,45 @@ export const DropZone: React.FC<DropZoneProps> = ({
     e.preventDefault();
     setIsDragOver(false);
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      const file = e.dataTransfer.files[0];
-      setSelectedFile(file);
+      handleValidateAndSetFile(e.dataTransfer.files[0]);
     }
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
-      setSelectedFile(e.target.files[0]);
+      handleValidateAndSetFile(e.target.files[0]);
     }
   };
 
   const triggerAnalysis = () => {
-    if (activeTab === 'upload' && selectedFile) {
+    if (isSubmitting) return;
+
+    if (activeTab === 'upload') {
+      if (!selectedFile) {
+        setLocalValidationWarning('Please choose or drop an .eml or .msg file to analyze.');
+        return;
+      }
+      setIsSubmitting(true);
       onStartAnalysis(selectedFile);
-    } else if (activeTab === 'paste' && pastedHeaders.trim()) {
-      onStartAnalysis(undefined, pastedHeaders);
+    } else if (activeTab === 'paste') {
+      const trimmed = pastedHeaders.trim();
+      if (!trimmed) {
+        setLocalValidationWarning('Please paste RFC 5322 email headers in the text area.');
+        return;
+      }
+      if (trimmed.length < 20 || (!trimmed.includes(':') && !trimmed.toLowerCase().includes('received'))) {
+        setLocalValidationWarning('Pasted text does not appear to contain valid RFC 5322 email headers (e.g., From:, Received:, Subject:).');
+        return;
+      }
+      setIsSubmitting(true);
+      onStartAnalysis(undefined, trimmed);
     }
+  };
+
+  const handleDemoClick = () => {
+    if (isSubmitting) return;
+    setIsSubmitting(true);
+    onUseDemo();
   };
 
   return (
@@ -69,25 +128,26 @@ export const DropZone: React.FC<DropZoneProps> = ({
         </p>
       </div>
 
-      {/* Error Alert */}
-      {errorMessage && (
+      {/* Error / Validation Warning Alert */}
+      {(errorMessage || localValidationWarning) && (
         <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-700 flex items-start justify-between gap-3 animate-in fade-in">
           <div className="flex items-start gap-2.5">
             <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
             <div>
-              <span className="font-bold block">Analysis Failed</span>
-              <p className="mt-0.5">{errorMessage}</p>
+              <span className="font-bold block">Analysis Validation Notice</span>
+              <p className="mt-0.5">{errorMessage || localValidationWarning}</p>
             </div>
           </div>
-          {onClearError && (
-            <button
-              onClick={onClearError}
-              className="text-red-500 hover:text-red-800 transition-colors cursor-pointer"
-              aria-label="Dismiss error"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
+          <button
+            onClick={() => {
+              setLocalValidationWarning(null);
+              if (onClearError) onClearError();
+            }}
+            className="text-red-500 hover:text-red-800 transition-colors cursor-pointer"
+            aria-label="Dismiss error"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
 
@@ -153,9 +213,20 @@ export const DropZone: React.FC<DropZoneProps> = ({
                     <span className="text-xs text-slate-500 mt-0.5">
                       {(selectedFile.size / 1024).toFixed(1)} KB • Ready for forensic parsing
                     </span>
-                    <span className="mt-3 text-xs font-semibold text-blue-600 hover:underline">
-                      Click to choose a different file
-                    </span>
+                    <div className="mt-3 flex items-center gap-3">
+                      <span className="text-xs font-semibold text-blue-600 hover:underline">
+                        Choose different file
+                      </span>
+                      <span className="text-slate-300">•</span>
+                      <button
+                        type="button"
+                        onClick={clearSelectedFile}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-rose-600 hover:text-rose-800 hover:underline cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Remove</span>
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <>
@@ -194,10 +265,22 @@ export const DropZone: React.FC<DropZoneProps> = ({
             {selectedFile && (
               <div className="mt-5 text-center">
                 <button
+                  type="button"
+                  disabled={isSubmitting}
                   onClick={triggerAnalysis}
-                  className="rounded-xl bg-blue-600 px-8 py-3 text-sm font-bold text-white shadow-lg shadow-blue-600/25 hover:bg-blue-700 transition-all"
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-8 py-3 text-sm font-bold text-white shadow-lg shadow-blue-600/25 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
                 >
-                  Analyze Uploaded File
+                  {isSubmitting ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Initiating Analysis...</span>
+                    </>
+                  ) : (
+                    <>
+                      <ArrowRight className="w-4 h-4" />
+                      <span>Analyze Uploaded File</span>
+                    </>
+                  )}
                 </button>
               </div>
             )}
@@ -206,24 +289,58 @@ export const DropZone: React.FC<DropZoneProps> = ({
           /* Raw Header Paste Zone */
           <div className="space-y-4">
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5">
-                Paste RFC 822 Email Headers
-              </label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600">
+                  Paste RFC 5322 / RFC 822 Email Headers
+                </label>
+                {pastedHeaders.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPastedHeaders('');
+                      setLocalValidationWarning(null);
+                    }}
+                    className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 transition-colors"
+                  >
+                    Clear Text
+                  </button>
+                )}
+              </div>
               <textarea
                 value={pastedHeaders}
-                onChange={(e) => setPastedHeaders(e.target.value)}
-                placeholder={`Delivered-To: analyst@company.com\nReceived: from unknown-vps.org (185.220.101.42)...\nAuthentication-Results: spf=fail; dkim=fail; dmarc=fail\nFrom: "Security Alert" <security@secure-login-example.com>\nSubject: Urgent Account Verification Required...`}
+                onChange={(e) => {
+                  setPastedHeaders(e.target.value);
+                  if (localValidationWarning) setLocalValidationWarning(null);
+                }}
+                placeholder={`Delivered-To: analyst@company.com\nReceived: from mta-nl-relay.net (185.220.101.42) by mx.google.com with ESMTPS id q194...\nAuthentication-Results: mx.google.com; dkim=fail; spf=fail (IP 185.220.101.42); dmarc=fail\nFrom: "Security Alert" <security@secure-login-example.com>\nTo: analyst@company.com\nSubject: Urgent Account Verification Required\nDate: Fri, 27 Nov 2026 10:32:04 +0000\nMessage-ID: <20260910103204.77491.qmail@mta-nl-relay.net>`}
                 rows={10}
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 p-4 font-mono text-xs text-slate-800 placeholder-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-100 transition-all"
               />
+              <p className="text-[11px] text-slate-500 mt-1">
+                Accepts multi-line headers, folded lines, Authentication-Results, multiple Received hops, and SPF/DKIM/DMARC outputs.
+              </p>
             </div>
-            <div className="flex justify-end">
+            <div className="flex items-center justify-between pt-1">
+              <span className="text-xs text-slate-500 font-mono">
+                {pastedHeaders.trim() ? `${pastedHeaders.trim().split('\n').length} line(s) entered` : 'Empty input'}
+              </span>
               <button
-                disabled={!pastedHeaders.trim()}
+                type="button"
+                disabled={!pastedHeaders.trim() || isSubmitting}
                 onClick={triggerAnalysis}
-                className="rounded-xl bg-blue-600 px-6 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-6 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
               >
-                Analyze Raw Headers
+                {isSubmitting ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Analyzing Headers...</span>
+                  </>
+                ) : (
+                  <>
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>Analyze Raw Headers</span>
+                  </>
+                )}
               </button>
             </div>
           </div>
@@ -242,10 +359,16 @@ export const DropZone: React.FC<DropZoneProps> = ({
         {/* Demo Button */}
         <div className="text-center">
           <button
-            onClick={onUseDemo}
-            className="group w-full sm:w-auto inline-flex items-center justify-center gap-2.5 rounded-xl border border-blue-200 bg-blue-50/70 px-7 py-3 text-sm font-bold text-blue-700 shadow-sm hover:bg-blue-100 hover:border-blue-300 transition-all"
+            type="button"
+            disabled={isSubmitting}
+            onClick={handleDemoClick}
+            className="group w-full sm:w-auto inline-flex items-center justify-center gap-2.5 rounded-xl border border-blue-200 bg-blue-50/70 px-7 py-3 text-sm font-bold text-blue-700 shadow-sm hover:bg-blue-100 hover:border-blue-300 disabled:opacity-50 transition-all cursor-pointer"
           >
-            <Sparkles className="w-4 h-4 text-blue-600 group-hover:scale-110 transition-transform" />
+            {isSubmitting ? (
+              <Loader2 className="w-4 h-4 text-blue-600 animate-spin" />
+            ) : (
+              <Sparkles className="w-4 h-4 text-blue-600 group-hover:scale-110 transition-transform" />
+            )}
             <span>Use Demo Email</span>
           </button>
           <p className="text-xs text-slate-500 mt-2">
