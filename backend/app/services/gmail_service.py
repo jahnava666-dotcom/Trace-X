@@ -261,7 +261,10 @@ class GmailService:
         sync_type: str = "manual"
     ) -> Dict[str, Any]:
         """
-        Synchronize a copy of recent messages from Gmail account in COPY-ONLY MODE.
+        Synchronize messages from Gmail account in COPY-ONLY MODE across ALL locations:
+        Primary Inbox, Spam, and Trash.
+        Uses includeSpamTrash=true and handles pagination.
+        Updates stored label metadata if existing messages are moved or restored.
         Never alters, moves, or deletes messages in user's real Gmail mailbox.
         """
         account.sync_status = "syncing"
@@ -270,6 +273,7 @@ class GmailService:
         start_time = datetime.utcnow()
         imported = 0
         skipped_count = 0
+        updated_labels_count = 0
         failed_count = 0
         spam_count = 0
         genuine_count = 0
@@ -280,47 +284,62 @@ class GmailService:
             token = await GmailService.get_valid_access_token(account, db)
             headers = {"Authorization": f"Bearer {token}"}
 
-            # Query recent inbox messages
-            # COPY-ONLY: We read messages using standard readonly queries
-            list_url = f"{GMAIL_API_BASE}/messages?maxResults={max_messages}&q=in:inbox"
-            
-            async with httpx.AsyncClient(timeout=25.0) as client:
-                resp = await client.get(list_url, headers=headers)
-                # If HTTP 401 Unauthorized, force token refresh and retry once
-                if resp.status_code == 401:
-                    print("[TRACE-X Gmail] 401 Unauthorized encountered. Forcing token refresh and retrying...")
-                    token = await GmailService.get_valid_access_token(account, db, force_refresh=True)
-                    headers = {"Authorization": f"Bearer {token}"}
+            # Retrieve messages from ALL locations (Inbox + Spam + Trash) using includeSpamTrash=true
+            # Pagination loop up to max_messages
+            msg_items = []
+            page_token = None
+            per_page = min(max_messages, 50)
+
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                while len(msg_items) < max_messages:
+                    remaining = max_messages - len(msg_items)
+                    page_size = min(remaining, per_page)
+                    url_params = f"maxResults={page_size}&includeSpamTrash=true"
+                    if page_token:
+                        url_params += f"&pageToken={page_token}"
+                    
+                    list_url = f"{GMAIL_API_BASE}/messages?{url_params}"
                     resp = await client.get(list_url, headers=headers)
 
-                if resp.status_code != 200:
-                    raise Exception(f"Gmail messages list failed (HTTP {resp.status_code}): {resp.text}")
-                
-                list_data = resp.json()
-                msg_items = list_data.get("messages", [])
+                    if resp.status_code == 401:
+                        print("[TRACE-X Gmail] 401 Unauthorized encountered. Forcing token refresh and retrying...")
+                        token = await GmailService.get_valid_access_token(account, db, force_refresh=True)
+                        headers = {"Authorization": f"Bearer {token}"}
+                        resp = await client.get(list_url, headers=headers)
+
+                    if resp.status_code != 200:
+                        raise Exception(f"Gmail messages list failed (HTTP {resp.status_code}): {resp.text}")
+
+                    list_data = resp.json()
+                    current_batch = list_data.get("messages", [])
+                    if not current_batch:
+                        break
+
+                    msg_items.extend(current_batch)
+                    page_token = list_data.get("nextPageToken")
+                    if not page_token:
+                        break
 
                 for item in msg_items:
                     gmail_msg_id = item.get("id")
                     if not gmail_msg_id:
                         continue
 
-                    # Deduplication Check
-                    existing = db.query(GmailSyncedMessageModel).filter(
-                        GmailSyncedMessageModel.account_id == account.id,
-                        GmailSyncedMessageModel.gmail_message_id == gmail_msg_id
-                    ).first()
-                    if existing:
-                        skipped_count += 1
-                        continue  # Already imported and classified
-
+                    # Retrieve full message details (metadata + raw) to inspect current labels & headers
                     try:
-                        # Fetch raw message
                         get_url = f"{GMAIL_API_BASE}/messages/{gmail_msg_id}?format=raw"
                         msg_resp = await client.get(get_url, headers=headers)
                         if msg_resp.status_code == 401:
                             token = await GmailService.get_valid_access_token(account, db, force_refresh=True)
                             headers = {"Authorization": f"Bearer {token}"}
                             msg_resp = await client.get(get_url, headers=headers)
+
+                        if msg_resp.status_code == 404:
+                            # Message permanently deleted from Gmail (e.g. emptied trash)
+                            warn = f"Message {gmail_msg_id} no longer available in Gmail (404)."
+                            warnings_list.append(warn)
+                            failed_count += 1
+                            continue
 
                         if msg_resp.status_code != 200:
                             warn = f"Message {gmail_msg_id} fetch failed (HTTP {msg_resp.status_code})"
@@ -329,13 +348,49 @@ class GmailService:
                             continue
 
                         msg_json = msg_resp.json()
+                        label_ids = msg_json.get("labelIds", [])
+                        is_inbox = "INBOX" in label_ids
+                        is_spam = "SPAM" in label_ids
+                        is_trash = "TRASH" in label_ids
+
+                        # Deduplication & Label Synchronization Check
+                        existing = db.query(GmailSyncedMessageModel).filter(
+                            GmailSyncedMessageModel.account_id == account.id,
+                            GmailSyncedMessageModel.gmail_message_id == gmail_msg_id
+                        ).first()
+
+                        if existing:
+                            # If label states changed in Gmail (e.g. moved to Spam or Trash or restored),
+                            # update stored metadata idempotently without duplicate records
+                            labels_changed = False
+                            if existing.label_ids != label_ids:
+                                existing.label_ids = label_ids
+                                labels_changed = True
+                            if existing.is_inbox != is_inbox:
+                                existing.is_inbox = is_inbox
+                                labels_changed = True
+                            if existing.is_spam != is_spam:
+                                existing.is_spam = is_spam
+                                labels_changed = True
+                            if existing.is_trash != is_trash:
+                                existing.is_trash = is_trash
+                                labels_changed = True
+
+                            if labels_changed:
+                                db.commit()
+                                updated_labels_count += 1
+                            else:
+                                skipped_count += 1
+                            continue  # Existing message reconciled
+
                         raw_base64 = msg_json.get("raw", "")
                         raw_bytes = base64.urlsafe_b64decode(raw_base64.encode("utf-8"))
 
                         # Parse MIME text and attachments
                         mime_info = GmailService.parse_mime_structure(raw_bytes)
 
-                        # Pass through TRACE-X deep forensic analysis engine
+                        # Deep forensic analysis across all folders (Inbox, Spam, Trash)
+                        # We never skip analysis just because an email is in Spam or Trash
                         case_dict = await parse_and_analyze_email(
                             content=raw_bytes,
                             filename=f"gmail_{gmail_msg_id}.eml",
@@ -400,9 +455,9 @@ class GmailService:
                         else:
                             review_count += 1
 
-                        # Create Synced Message Record
+                        # Create Synced Message Record with complete native label metadata
                         synced_msg = GmailSyncedMessageModel(
-                            id=f"gmsg_{gmail_msg_id}",
+                            id=f"gmsg_{account.id}_{gmail_msg_id}",
                             gmail_message_id=gmail_msg_id,
                             gmail_thread_id=msg_json.get("threadId"),
                             account_id=account.id,
@@ -418,6 +473,10 @@ class GmailService:
                             body_plain=mime_info["body_plain"],
                             body_html=mime_info["body_html"],
                             attachments_json=mime_info["attachments"],
+                            label_ids=label_ids,
+                            is_inbox=is_inbox,
+                            is_spam=is_spam,
+                            is_trash=is_trash,
                             folder=folder,
                             risk_score=case_dict["riskScore"],
                             verdict=display_verdict,
@@ -429,6 +488,7 @@ class GmailService:
                         db.add(synced_msg)
                         imported += 1
                     except Exception as msg_err:
+                        db.rollback()
                         warn = f"Failed processing message {gmail_msg_id}: {str(msg_err)}"
                         warnings_list.append(warn)
                         failed_count += 1
@@ -443,7 +503,7 @@ class GmailService:
                 status_label = "success" if failed_count == 0 else "partial_success"
                 detail_summary = (
                     f"Sync completed ({status_label}). "
-                    f"Imported {imported} new emails, skipped {skipped_count} existing, failed {failed_count}. "
+                    f"Imported {imported} new emails, updated {updated_labels_count} labels, skipped {skipped_count} existing, failed {failed_count}. "
                     f"(Spam: {spam_count}, Genuine: {genuine_count}, Review: {review_count})"
                 )
 
@@ -470,6 +530,7 @@ class GmailService:
                     resource_id=account.email,
                     metadata_json={
                         "imported": imported,
+                        "updated_labels": updated_labels_count,
                         "skipped": skipped_count,
                         "failed": failed_count,
                         "spam": spam_count,
@@ -482,8 +543,11 @@ class GmailService:
                 db.commit()
                 return {
                     "success": True,
+                    "status": status_label,
                     "imported": imported,
                     "importedCount": imported,
+                    "messages_imported": imported,
+                    "updated_labels": updated_labels_count,
                     "messagesFound": len(msg_items),
                     "skippedCount": skipped_count,
                     "failedCount": failed_count,

@@ -333,6 +333,11 @@ def get_gmail_status(
     genuine_count = base_query.filter(GmailSyncedMessageModel.folder == "genuine").count()
     review_count = base_query.filter(GmailSyncedMessageModel.folder == "review").count()
 
+    # Native Gmail folder location counts (Primary Inbox, Spam, Trash)
+    gmail_inbox_count = base_query.filter(GmailSyncedMessageModel.is_inbox == True).count()
+    gmail_spam_count = base_query.filter(GmailSyncedMessageModel.is_spam == True).count()
+    gmail_trash_count = base_query.filter(GmailSyncedMessageModel.is_trash == True).count()
+
     if not account or not account.is_active:
         return {
             "connected": bool(account and account.is_active),
@@ -342,6 +347,9 @@ def get_gmail_status(
             "spamCount": spam_count,
             "genuineCount": genuine_count,
             "reviewCount": review_count,
+            "inboxCount": gmail_inbox_count,
+            "gmailSpamCount": gmail_spam_count,
+            "trashCount": gmail_trash_count,
             "syncStatus": account.sync_status if account else "idle",
             "lastSyncTime": account.last_sync_time.isoformat() if (account and account.last_sync_time) else None,
             "copyOnlyMode": True
@@ -355,6 +363,9 @@ def get_gmail_status(
         "spamCount": spam_count,
         "genuineCount": genuine_count,
         "reviewCount": review_count,
+        "inboxCount": gmail_inbox_count,
+        "gmailSpamCount": gmail_spam_count,
+        "trashCount": gmail_trash_count,
         "syncStatus": account.sync_status,
         "lastSyncTime": account.last_sync_time.isoformat() if account.last_sync_time else None,
         "copyOnlyMode": True
@@ -439,7 +450,8 @@ def disconnect_gmail_account(db: Session = Depends(get_db)):
 
 @router.get("/messages")
 def list_synced_messages(
-    folder: Optional[str] = Query(None, description="Filter by 'spam' | 'genuine' | 'review'"),
+    folder: Optional[str] = Query(None, description="Filter by security verdict ('spam' | 'genuine' | 'review') or location ('inbox' | 'gmail_spam' | 'trash' | 'all')"),
+    location: Optional[str] = Query(None, description="Filter by native Gmail location: 'inbox' | 'spam' | 'trash' | 'all'"),
     search: Optional[str] = Query(None, description="Search sender, subject, snippet"),
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
@@ -448,8 +460,10 @@ def list_synced_messages(
     db: Session = Depends(get_db)
 ):
     """
-    List synchronized Gmail messages filtered by folder (Spam, Genuine, Review Required)
-    with optional text search, account isolation, user authorization, and pagination.
+    List synchronized Gmail messages filtered by:
+    - TRACE-X Security Verdict: 'spam', 'genuine', 'review'
+    - Native Gmail Location: 'inbox', 'spam'/'gmail_spam', 'trash', 'all'
+    Supports full-text search, pagination, and strict multi-account isolation.
     """
     query = db.query(GmailSyncedMessageModel)
 
@@ -469,26 +483,21 @@ def list_synced_messages(
         else:
             query = query.filter(GmailSyncedMessageModel.user_id == current_user_id)
 
-    if folder and folder in ("spam", "genuine", "review"):
+    # 1. Native Location Filter (Inbox, Spam, Trash, All)
+    loc = (location or "").lower().strip()
+    if not loc and folder and folder.lower() in ("inbox", "gmail_spam", "trash", "all"):
+        loc = folder.lower()
+
+    if loc == "inbox":
+        query = query.filter(GmailSyncedMessageModel.is_inbox == True)
+    elif loc in ("spam", "gmail_spam"):
+        query = query.filter(GmailSyncedMessageModel.is_spam == True)
+    elif loc == "trash":
+        query = query.filter(GmailSyncedMessageModel.is_trash == True)
+
+    # 2. TRACE-X Security Verdict Filter ('spam', 'genuine', 'review')
+    if folder and folder in ("spam", "genuine", "review") and loc not in ("spam", "gmail_spam"):
         query = query.filter(GmailSyncedMessageModel.folder == folder)
-
-    if search and search.strip():
-        s = f"%{search.strip()}%"
-        query = query.filter(
-            (GmailSyncedMessageModel.subject.ilike(s)) |
-            (GmailSyncedMessageModel.sender.ilike(s)) |
-            (GmailSyncedMessageModel.snippet.ilike(s))
-        )
-
-    total = query.count()
-    messages = query.order_by(desc(GmailSyncedMessageModel.received_timestamp)).offset(offset).limit(limit).all()
-
-    return {
-        "total": total,
-        "limit": limit,
-        "offset": offset,
-        "messages": [m.to_dict() for m in messages]
-    }
 
     if search and search.strip():
         s = f"%{search.strip()}%"

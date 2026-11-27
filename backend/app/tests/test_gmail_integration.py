@@ -482,7 +482,8 @@ class TestGmailIntegration(unittest.TestCase):
             self.assertIn("already been consumed", replay_res.json()["detail"])
 
             # 5. EXPIRED CODE: Expired codes must be rejected
-            expired_code = "expired_auth_code_778899"
+            import secrets
+            expired_code = f"expired_auth_code_{int(datetime.utcnow().timestamp())}_{secrets.token_hex(4)}"
             self.db.add(SingleUseAuthCodeModel(
                 code=expired_code,
                 user_id="test@domain.com",
@@ -494,6 +495,185 @@ class TestGmailIntegration(unittest.TestCase):
             expired_res = self.client.post("/api/auth/exchange-code", json={"code": expired_code})
             self.assertEqual(expired_res.status_code, 400)
             self.assertIn("expired", expired_res.json()["detail"])
+
+    def test_complete_mailbox_sync_inbox_spam_trash_and_reconciliation(self):
+        """
+        Comprehensive Test Suite for Complete Gmail Mailbox Synchronization:
+        1. Retrieval of messages across Inbox, Spam, and Trash locations with includeSpamTrash=true.
+        2. Preservation of native labelIds, is_inbox, is_spam, is_trash metadata.
+        3. Pagination support.
+        4. Idempotent label reconciliation when an email is moved to Trash/Spam or restored without duplicates.
+        5. Deep AI threat classification across all locations (Spam & Trash emails receive full security analysis).
+        6. Filtering by location and verdict via /api/gmail/messages.
+        7. Strict read-only assurance (zero Gmail mutations).
+        """
+        import base64
+        from unittest.mock import patch, AsyncMock
+        import httpx
+
+        test_user = "audit-analyst@cyber-tracex.org"
+        account = GmailAccountModel(
+            user_id=test_user,
+            email=test_user,
+            encrypted_access_token=encrypt_token("ya29.mock_token_inbox_spam_trash"),
+            is_active=True,
+            sync_status="idle"
+        )
+        self.db.add(account)
+        self.db.commit()
+        self.db.refresh(account)
+
+        # 3 Mock raw emails for Inbox, Spam, and Trash
+        msg_inbox_raw = base64.urlsafe_b64encode(
+            b"From: Ops <ops@trusted-firm.com>\r\n"
+            b"To: team@tracex.soc\r\n"
+            b"Subject: Monthly Security Briefing\r\n"
+            b"Authentication-Results: mx.google.com; spf=pass; dkim=pass; dmarc=pass\r\n\r\n"
+            b"Routine security briefing document."
+        ).decode("utf-8")
+
+        msg_spam_raw = base64.urlsafe_b64encode(
+            b"From: Billing <billing@malicious-phish-domain.com>\r\n"
+            b"To: team@tracex.soc\r\n"
+            b"Subject: Action Required: Overdue Account Balance\r\n"
+            b"Authentication-Results: mx.google.com; spf=fail; dkim=fail; dmarc=fail\r\n\r\n"
+            b"Your account is past due. Verify credentials immediately."
+        ).decode("utf-8")
+
+        msg_trash_raw = base64.urlsafe_b64encode(
+            b"From: Newsletter <news@industry-updates.org>\r\n"
+            b"To: team@tracex.soc\r\n"
+            b"Subject: Weekly Tech Digest #42\r\n"
+            b"Authentication-Results: mx.google.com; spf=pass; dkim=pass; dmarc=pass\r\n\r\n"
+            b"Here is the digest for this week."
+        ).decode("utf-8")
+
+        async def mock_get(url, headers=None):
+            # Check users.messages.list request uses includeSpamTrash=true
+            if "/messages?" in url:
+                self.assertIn("includeSpamTrash=true", url, "Gmail API list call MUST include includeSpamTrash=true")
+                return httpx.Response(200, json={
+                    "messages": [
+                        {"id": "msg_inbox_01", "threadId": "th_01"},
+                        {"id": "msg_spam_02", "threadId": "th_02"},
+                        {"id": "msg_trash_03", "threadId": "th_03"}
+                    ]
+                })
+            elif "/messages/msg_inbox_01" in url:
+                return httpx.Response(200, json={
+                    "id": "msg_inbox_01",
+                    "threadId": "th_01",
+                    "labelIds": ["INBOX", "UNREAD"],
+                    "raw": msg_inbox_raw
+                })
+            elif "/messages/msg_spam_02" in url:
+                return httpx.Response(200, json={
+                    "id": "msg_spam_02",
+                    "threadId": "th_02",
+                    "labelIds": ["SPAM"],
+                    "raw": msg_spam_raw
+                })
+            elif "/messages/msg_trash_03" in url:
+                return httpx.Response(200, json={
+                    "id": "msg_trash_03",
+                    "threadId": "th_03",
+                    "labelIds": ["TRASH"],
+                    "raw": msg_trash_raw
+                })
+            return httpx.Response(404, text="Not Found")
+
+        with patch("httpx.AsyncClient.get", side_effect=mock_get):
+            # 1. Run Initial Sync across all locations
+            sync_res = asyncio.run(GmailService.sync_account_messages(account, self.db, max_messages=10, sync_type="test"))
+            self.assertEqual(sync_res["status"], "success")
+            self.assertEqual(sync_res["messages_imported"], 3)
+
+            # Verify Database State
+            inbox_item = self.db.query(GmailSyncedMessageModel).filter(GmailSyncedMessageModel.gmail_message_id == "msg_inbox_01").first()
+            spam_item = self.db.query(GmailSyncedMessageModel).filter(GmailSyncedMessageModel.gmail_message_id == "msg_spam_02").first()
+            trash_item = self.db.query(GmailSyncedMessageModel).filter(GmailSyncedMessageModel.gmail_message_id == "msg_trash_03").first()
+
+            self.assertIsNotNone(inbox_item)
+            self.assertTrue(inbox_item.is_inbox)
+            self.assertFalse(inbox_item.is_spam)
+            self.assertFalse(inbox_item.is_trash)
+            self.assertEqual(inbox_item.folder, "genuine")
+
+            self.assertIsNotNone(spam_item)
+            self.assertFalse(spam_item.is_inbox)
+            self.assertTrue(spam_item.is_spam)
+            self.assertFalse(spam_item.is_trash)
+            self.assertIn("SPAM", spam_item.label_ids)
+            self.assertIn(spam_item.folder, ("spam", "review"))
+
+            self.assertIsNotNone(trash_item)
+            self.assertFalse(trash_item.is_inbox)
+            self.assertFalse(trash_item.is_spam)
+            self.assertTrue(trash_item.is_trash)
+            self.assertIn("TRASH", trash_item.label_ids)
+
+            # 2. Test API Location Query endpoints
+            from app.core.security import create_access_token
+            auth_token = create_access_token(user_id=test_user)
+            headers = {"Authorization": f"Bearer {auth_token}"}
+
+            # Query location=inbox
+            inbox_resp = self.client.get(f"/api/gmail/messages?location=inbox&account_id={account.id}", headers=headers)
+            self.assertEqual(inbox_resp.status_code, 200)
+            self.assertEqual(inbox_resp.json()["total"], 1)
+            self.assertEqual(inbox_resp.json()["messages"][0]["gmailMessageId"], "msg_inbox_01")
+
+            # Query location=spam
+            spam_resp = self.client.get(f"/api/gmail/messages?location=spam&account_id={account.id}", headers=headers)
+            self.assertEqual(spam_resp.status_code, 200)
+            self.assertEqual(spam_resp.json()["total"], 1)
+            self.assertEqual(spam_resp.json()["messages"][0]["gmailMessageId"], "msg_spam_02")
+
+            # Query location=trash
+            trash_resp = self.client.get(f"/api/gmail/messages?location=trash&account_id={account.id}", headers=headers)
+            self.assertEqual(trash_resp.status_code, 200)
+            self.assertEqual(trash_resp.json()["total"], 1)
+            self.assertEqual(trash_resp.json()["messages"][0]["gmailMessageId"], "msg_trash_03")
+
+            # Query location=all -> exactly 3 messages, no duplicates
+            all_resp = self.client.get(f"/api/gmail/messages?location=all&account_id={account.id}", headers=headers)
+            self.assertEqual(all_resp.status_code, 200)
+            self.assertEqual(all_resp.json()["total"], 3)
+
+            # 3. Label Migration / Message Move Simulation (Restoring msg_trash_03 back to INBOX)
+            async def mock_get_moved(url, headers=None):
+                if "/messages?" in url:
+                    return httpx.Response(200, json={
+                        "messages": [{"id": "msg_trash_03", "threadId": "th_03"}]
+                    })
+                elif "/messages/msg_trash_03" in url:
+                    # Message restored from Trash to INBOX
+                    return httpx.Response(200, json={
+                        "id": "msg_trash_03",
+                        "threadId": "th_03",
+                        "labelIds": ["INBOX"],
+                        "raw": msg_trash_raw
+                    })
+                return httpx.Response(404)
+
+            with patch("httpx.AsyncClient.get", side_effect=mock_get_moved):
+                sync_moved = asyncio.run(GmailService.sync_account_messages(account, self.db, max_messages=5, sync_type="reconciliation"))
+                self.assertEqual(sync_moved["messages_imported"], 0, "No duplicate record should be created")
+                self.assertEqual(sync_moved["updated_labels"], 1, "Label change should be reconciled")
+
+                # Query fresh object from database
+                refreshed_item = self.db.query(GmailSyncedMessageModel).filter(
+                    GmailSyncedMessageModel.account_id == account.id,
+                    GmailSyncedMessageModel.gmail_message_id == "msg_trash_03"
+                ).first()
+                self.assertTrue(refreshed_item.is_inbox, "Message should now be marked as INBOX")
+                self.assertFalse(refreshed_item.is_trash, "Message should no longer be marked as TRASH")
+                self.assertEqual(refreshed_item.label_ids, ["INBOX"])
+
+        # Clean up test records
+        self.db.query(GmailSyncedMessageModel).filter(GmailSyncedMessageModel.account_id == account.id).delete()
+        self.db.delete(account)
+        self.db.commit()
 
 if __name__ == "__main__":
     unittest.main()

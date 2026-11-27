@@ -785,14 +785,16 @@ export const apiClient = {
 
   // GET /api/gmail/messages
   getGmailMessages: async (
-    folder?: GmailFolderType,
+    folder?: string,
     search?: string,
     limit: number = 50,
-    offset: number = 0
+    offset: number = 0,
+    location?: string
   ): Promise<{ total: number; limit: number; offset: number; messages: GmailSyncedMessage[] }> => {
     try {
       const params = new URLSearchParams();
       if (folder) params.append('folder', folder);
+      if (location) params.append('location', location);
       if (search) params.append('search', search);
       params.append('limit', limit.toString());
       params.append('offset', offset.toString());

@@ -66,7 +66,13 @@ class GmailSyncedMessageModel(Base):
     body_html = Column(Text, nullable=True)
     attachments_json = Column(JSON, default=list)
     
-    # Classification & Triage
+    # Gmail Native Location & Labels Metadata
+    label_ids = Column(JSON, default=list)  # e.g. ["INBOX", "UNREAD"], ["SPAM"], ["TRASH"]
+    is_inbox = Column(Boolean, default=True, index=True)
+    is_spam = Column(Boolean, default=False, index=True)
+    is_trash = Column(Boolean, default=False, index=True)
+
+    # Classification & Triage (TRACE-X Security Verdict)
     folder = Column(String(32), default="review", index=True)  # 'spam' | 'genuine' | 'review'
     risk_score = Column(Integer, default=0)
     verdict = Column(String(64), default="Review Required")
@@ -99,6 +105,10 @@ class GmailSyncedMessageModel(Base):
             "bodyPlain": self.body_plain,
             "bodyHtml": self.body_html,
             "attachments": self.attachments_json or [],
+            "labelIds": self.label_ids or [],
+            "isInbox": bool(self.is_inbox),
+            "isSpam": bool(self.is_spam),
+            "isTrash": bool(self.is_trash),
             "folder": self.folder,
             "riskScore": self.risk_score,
             "verdict": self.verdict,

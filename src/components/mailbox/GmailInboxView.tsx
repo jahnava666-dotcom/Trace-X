@@ -49,7 +49,10 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
     copyOnlyMode: true
   });
 
-  const [activeFolder, setActiveFolder] = useState<GmailFolderType | 'all'>('all');
+  // Active view folder: 'all' | 'inbox' | 'spam' | 'trash' | 'threats' | 'genuine' | 'review'
+  const [activeFolder, setActiveFolder] = useState<
+    'all' | 'inbox' | 'spam' | 'trash' | 'threats' | 'genuine' | 'review'
+  >('inbox');
   const [messages, setMessages] = useState<GmailSyncedMessage[]>([]);
   const [totalCount, setTotalCount] = useState<number>(0);
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -77,8 +80,24 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
   const fetchMessages = useCallback(async () => {
     setIsLoading(true);
     try {
-      const folderParam = activeFolder === 'all' ? undefined : activeFolder;
-      const res = await apiClient.getGmailMessages(folderParam, searchQuery || undefined, 50, 0);
+      let folderParam: string | undefined = undefined;
+      let locationParam: string | undefined = undefined;
+
+      if (activeFolder === 'inbox') {
+        locationParam = 'inbox';
+      } else if (activeFolder === 'spam') {
+        locationParam = 'spam';
+      } else if (activeFolder === 'trash') {
+        locationParam = 'trash';
+      } else if (activeFolder === 'threats') {
+        folderParam = 'spam';
+      } else if (activeFolder === 'genuine') {
+        folderParam = 'genuine';
+      } else if (activeFolder === 'review') {
+        folderParam = 'review';
+      }
+
+      const res = await apiClient.getGmailMessages(folderParam, searchQuery || undefined, 50, 0, locationParam);
       setMessages(res.messages || []);
       setTotalCount(res.total || 0);
     } catch (err) {
@@ -93,12 +112,22 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
     fetchMessages();
   }, [fetchStatus, fetchMessages]);
 
-  // Resilient count computation matching mailbox telemetry:
-  // A valid API value of 0 must strictly remain 0.
-  // Fall back to local message analysis only if the field is undefined or null.
+  // Folder-specific email counts:
   const totalEmailsCount = typeof status.totalSynced === 'number'
     ? status.totalSynced
     : (typeof totalCount === 'number' ? totalCount : messages.length);
+
+  const inboxCount = typeof status.inboxCount === 'number'
+    ? status.inboxCount
+    : messages.filter(m => m.isInbox).length;
+
+  const spamFolderCount = typeof status.gmailSpamCount === 'number'
+    ? status.gmailSpamCount
+    : messages.filter(m => m.isSpam).length;
+
+  const trashCount = typeof status.trashCount === 'number'
+    ? status.trashCount
+    : messages.filter(m => m.isTrash).length;
 
   const threatsDetectedCount = typeof status.spamCount === 'number'
     ? status.spamCount
@@ -351,82 +380,118 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
         )}
       </div>
 
-      {/* Metrics Cards Bar */}
+      {/* Metrics Cards Bar: Primary Locations (Inbox, Spam, Trash, All Mail) */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-        {/* Total Emails */}
+        {/* Primary / Inbox */}
         <div
-          onClick={() => setActiveFolder('all')}
+          onClick={() => setActiveFolder('inbox')}
           className={`p-4 rounded-2xl border transition-all cursor-pointer ${
-            activeFolder === 'all'
+            activeFolder === 'inbox'
               ? 'bg-blue-50/70 border-blue-300 ring-2 ring-blue-500/20'
               : 'bg-white border-slate-200 hover:border-slate-300 shadow-sm'
           }`}
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase text-slate-500">Total Emails</span>
+            <span className="text-xs font-bold uppercase text-blue-700">Primary / Inbox</span>
             <Inbox className="w-4 h-4 text-blue-600" />
           </div>
-          <p className="text-2xl font-extrabold text-slate-900 mt-2">{totalEmailsCount}</p>
-          <span className="text-[11px] text-slate-400 font-medium">All ingested messages</span>
+          <p className="text-2xl font-extrabold text-blue-900 mt-2">{inboxCount}</p>
+          <span className="text-[11px] text-slate-500 font-medium">Gmail INBOX label</span>
         </div>
 
-        {/* Threats Detected */}
+        {/* Gmail Spam */}
         <div
           onClick={() => setActiveFolder('spam')}
           className={`p-4 rounded-2xl border transition-all cursor-pointer ${
             activeFolder === 'spam'
-              ? 'bg-red-50/70 border-red-300 ring-2 ring-red-500/20'
-              : 'bg-white border-slate-200 hover:border-slate-300 shadow-sm'
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase text-red-600">Threats Detected</span>
-            <ShieldAlert className="w-4 h-4 text-red-600" />
-          </div>
-          <p className="text-2xl font-extrabold text-red-600 mt-2">{threatsDetectedCount}</p>
-          <span className="text-[11px] text-red-500/80 font-medium">Score &ge; 60 or Malicious</span>
-        </div>
-
-        {/* Genuine Emails */}
-        <div
-          onClick={() => setActiveFolder('genuine')}
-          className={`p-4 rounded-2xl border transition-all cursor-pointer ${
-            activeFolder === 'genuine'
-              ? 'bg-emerald-50/70 border-emerald-300 ring-2 ring-emerald-500/20'
-              : 'bg-white border-slate-200 hover:border-slate-300 shadow-sm'
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase text-emerald-600">Genuine Emails</span>
-            <ShieldCheck className="w-4 h-4 text-emerald-600" />
-          </div>
-          <p className="text-2xl font-extrabold text-emerald-600 mt-2">{genuineEmailsCount}</p>
-          <span className="text-[11px] text-emerald-600/80 font-medium">Score &lt; 30 • Valid Auth</span>
-        </div>
-
-        {/* Pending Review */}
-        <div
-          onClick={() => setActiveFolder('review')}
-          className={`p-4 rounded-2xl border transition-all cursor-pointer ${
-            activeFolder === 'review'
               ? 'bg-amber-50/70 border-amber-300 ring-2 ring-amber-500/20'
               : 'bg-white border-slate-200 hover:border-slate-300 shadow-sm'
           }`}
         >
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase text-amber-600">Pending Review</span>
+            <span className="text-xs font-bold uppercase text-amber-700">Gmail Spam</span>
             <AlertTriangle className="w-4 h-4 text-amber-600" />
           </div>
-          <p className="text-2xl font-extrabold text-amber-600 mt-2">{pendingReviewCount}</p>
-          <span className="text-[11px] text-amber-600/80 font-medium">Score 30-59 • Suspicious</span>
+          <p className="text-2xl font-extrabold text-amber-900 mt-2">{spamFolderCount}</p>
+          <span className="text-[11px] text-slate-500 font-medium">Gmail SPAM label</span>
+        </div>
+
+        {/* Gmail Trash */}
+        <div
+          onClick={() => setActiveFolder('trash')}
+          className={`p-4 rounded-2xl border transition-all cursor-pointer ${
+            activeFolder === 'trash'
+              ? 'bg-rose-50/70 border-rose-300 ring-2 ring-rose-500/20'
+              : 'bg-white border-slate-200 hover:border-slate-300 shadow-sm'
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold uppercase text-rose-700">Gmail Trash</span>
+            <LogOut className="w-4 h-4 text-rose-600 rotate-90" />
+          </div>
+          <p className="text-2xl font-extrabold text-rose-900 mt-2">{trashCount}</p>
+          <span className="text-[11px] text-slate-500 font-medium">Gmail TRASH label</span>
+        </div>
+
+        {/* All Mail */}
+        <div
+          onClick={() => setActiveFolder('all')}
+          className={`p-4 rounded-2xl border transition-all cursor-pointer ${
+            activeFolder === 'all'
+              ? 'bg-slate-100 border-slate-400 ring-2 ring-slate-500/20'
+              : 'bg-white border-slate-200 hover:border-slate-300 shadow-sm'
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold uppercase text-slate-700">All Mail</span>
+            <Layers className="w-4 h-4 text-slate-600" />
+          </div>
+          <p className="text-2xl font-extrabold text-slate-900 mt-2">{totalEmailsCount}</p>
+          <span className="text-[11px] text-slate-500 font-medium">All synchronized copies</span>
         </div>
       </div>
 
       {/* Filter Tabs & Search Bar */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="p-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          {/* Sub-folder selector pills */}
+          {/* Sub-folder selector pills: 4 Native Locations + 3 TRACE-X Verdict Filters */}
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
+            <button
+              onClick={() => setActiveFolder('inbox')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 flex items-center gap-1.5 ${
+                activeFolder === 'inbox'
+                  ? 'bg-blue-600 text-white'
+                  : 'bg-blue-50 text-blue-700 hover:bg-blue-100'
+              }`}
+            >
+              <Inbox className="w-3.5 h-3.5" />
+              <span>Inbox ({inboxCount})</span>
+            </button>
+
+            <button
+              onClick={() => setActiveFolder('spam')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 flex items-center gap-1.5 ${
+                activeFolder === 'spam'
+                  ? 'bg-amber-600 text-white'
+                  : 'bg-amber-50 text-amber-800 hover:bg-amber-100'
+              }`}
+            >
+              <AlertTriangle className="w-3.5 h-3.5" />
+              <span>Spam ({spamFolderCount})</span>
+            </button>
+
+            <button
+              onClick={() => setActiveFolder('trash')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 flex items-center gap-1.5 ${
+                activeFolder === 'trash'
+                  ? 'bg-rose-600 text-white'
+                  : 'bg-rose-50 text-rose-700 hover:bg-rose-100'
+              }`}
+            >
+              <LogOut className="w-3.5 h-3.5 rotate-90" />
+              <span>Trash ({trashCount})</span>
+            </button>
+
             <button
               onClick={() => setActiveFolder('all')}
               className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 ${
@@ -435,19 +500,22 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
                   : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
               }`}
             >
-              All Messages ({totalEmailsCount})
+              All Mail ({totalEmailsCount})
             </button>
 
+            <div className="h-4 w-px bg-slate-200 mx-1 hidden sm:block" />
+
             <button
-              onClick={() => setActiveFolder('spam')}
+              onClick={() => setActiveFolder('threats')}
               className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 flex items-center gap-1.5 ${
-                activeFolder === 'spam'
+                activeFolder === 'threats'
                   ? 'bg-red-600 text-white'
                   : 'bg-red-50 text-red-700 hover:bg-red-100'
               }`}
+              title="TRACE-X AI Threat Verdict"
             >
               <ShieldAlert className="w-3.5 h-3.5" />
-              <span>Spam / Threats ({threatsDetectedCount})</span>
+              <span>Threats ({threatsDetectedCount})</span>
             </button>
 
             <button
@@ -457,6 +525,7 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
                   ? 'bg-emerald-600 text-white'
                   : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
               }`}
+              title="TRACE-X Genuine Verdict"
             >
               <ShieldCheck className="w-3.5 h-3.5" />
               <span>Genuine ({genuineEmailsCount})</span>
@@ -469,9 +538,10 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
                   ? 'bg-amber-600 text-white'
                   : 'bg-amber-50 text-amber-800 hover:bg-amber-100'
               }`}
+              title="TRACE-X Review Required Verdict"
             >
               <AlertTriangle className="w-3.5 h-3.5" />
-              <span>Review Required ({pendingReviewCount})</span>
+              <span>Review ({pendingReviewCount})</span>
             </button>
           </div>
 
@@ -512,7 +582,8 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
                   <th className="py-3 px-4">Verdict & Risk</th>
                   <th className="py-3 px-4">Sender</th>
                   <th className="py-3 px-4">Subject & Snippet</th>
-                  <th className="py-3 px-4">Folder</th>
+                  <th className="py-3 px-4">Gmail Location</th>
+                  <th className="py-3 px-4">AI Verdict</th>
                   <th className="py-3 px-4">Received</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
@@ -562,6 +633,31 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
                     </td>
 
                     <td className="py-3 px-4 whitespace-nowrap">
+                      <div className="flex items-center gap-1">
+                        {msg.isInbox && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-blue-100 text-blue-800 border border-blue-200">
+                            INBOX
+                          </span>
+                        )}
+                        {msg.isSpam && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                            SPAM
+                          </span>
+                        )}
+                        {msg.isTrash && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-200">
+                            TRASH
+                          </span>
+                        )}
+                        {!msg.isInbox && !msg.isSpam && !msg.isTrash && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                            ARCHIVE
+                          </span>
+                        )}
+                      </div>
+                    </td>
+
+                    <td className="py-3 px-4 whitespace-nowrap">
                       <span
                         className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider ${
                           msg.folder === 'spam'
@@ -571,7 +667,7 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
                             : 'bg-amber-50 text-amber-700 border border-amber-200'
                         }`}
                       >
-                        {msg.folder}
+                        {msg.folder === 'spam' ? 'Threat' : msg.folder === 'genuine' ? 'Genuine' : 'Review'}
                       </span>
                     </td>
 

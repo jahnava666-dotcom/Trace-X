@@ -369,6 +369,7 @@ export interface GeneratedReport {
 }
 
 export type GmailFolderType = 'spam' | 'genuine' | 'review';
+export type GmailLocationType = 'inbox' | 'spam' | 'trash' | 'all';
 
 export interface GmailAccount {
   id: string;
@@ -401,14 +402,18 @@ export interface GmailSyncedMessage {
   snippet?: string;
   dateStr?: string;
   receivedTimestamp?: string;
-  folder: GmailFolderType;
+  labelIds?: string[];
+  isInbox?: boolean;
+  isSpam?: boolean;
+  isTrash?: boolean;
+  folder: 'spam' | 'genuine' | 'review';
   riskScore: number;
   verdict: ThreatVerdict;
   hasAttachments: boolean;
   attachments?: GmailAttachmentInfo[];
   caseId?: string | null;
   userOverride?: boolean;
-  userCorrectedFolder?: GmailFolderType | null;
+  userCorrectedFolder?: 'spam' | 'genuine' | 'review' | null;
   correctionNotes?: string | null;
   sanitizedHtml?: string;
   bodyPlain?: string;
@@ -424,6 +429,9 @@ export interface GmailStatusResponse {
   spamCount: number;
   genuineCount: number;
   reviewCount: number;
+  inboxCount?: number;
+  gmailSpamCount?: number;
+  trashCount?: number;
   syncStatus: 'idle' | 'syncing' | 'paused' | 'error';
   lastSyncTime: string | null;
   copyOnlyMode: boolean;

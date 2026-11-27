@@ -397,6 +397,25 @@ SECONDARY_CASES = [
 def init_db():
     """Create all database tables and seed initial data if empty."""
     Base.metadata.create_all(bind=engine)
+
+    # Automatic safe migration for existing databases: ensure new columns exist
+    with engine.connect() as conn:
+        try:
+            from sqlalchemy import text
+            cur = conn.execute(text("PRAGMA table_info(gmail_synced_messages)"))
+            existing_cols = [row[1] for row in cur.fetchall()]
+            if existing_cols:
+                if "label_ids" not in existing_cols:
+                    conn.execute(text("ALTER TABLE gmail_synced_messages ADD COLUMN label_ids JSON DEFAULT '[]'"))
+                if "is_inbox" not in existing_cols:
+                    conn.execute(text("ALTER TABLE gmail_synced_messages ADD COLUMN is_inbox BOOLEAN DEFAULT 1"))
+                if "is_spam" not in existing_cols:
+                    conn.execute(text("ALTER TABLE gmail_synced_messages ADD COLUMN is_spam BOOLEAN DEFAULT 0"))
+                if "is_trash" not in existing_cols:
+                    conn.execute(text("ALTER TABLE gmail_synced_messages ADD COLUMN is_trash BOOLEAN DEFAULT 0"))
+                conn.commit()
+        except Exception as mig_err:
+            print(f"[TRACE-X DB Migration Warning] {mig_err}")
     
     db: Session = SessionLocal()
     try:
