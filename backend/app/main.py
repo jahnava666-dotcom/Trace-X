@@ -20,7 +20,10 @@ from .api.routes import (
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup: Initialize DB and ensure tables exist
+    # Startup: Validate security parameters
+    from .core.security import validate_production_secret
+    validate_production_secret()
+
     print(f"[TRACE-X] Starting {settings.PROJECT_NAME} v{settings.PROJECT_VERSION}")
     init_db()
     yield

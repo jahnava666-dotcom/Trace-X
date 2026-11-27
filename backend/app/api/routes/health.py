@@ -1,26 +1,131 @@
 from datetime import datetime
-from fastapi import APIRouter, Depends
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException, Header, status
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from sqlalchemy import text
 from ...db.session import get_db
 from ...core.config import settings
-from ...core.security import create_access_token
+from ...core.security import create_access_token, verify_access_token, revoke_access_token
+from ...models.gmail import GmailAccountModel
+from ...models.audit import AuditLogModel
 from ...schemas.forensics import HealthResponse
 
-router = APIRouter(tags=["System Health"])
+router = APIRouter(tags=["System Health & Auth"])
 
-@router.get("/auth/session-token")
-def issue_session_token(user_id: str = "analyst-default"):
+class TokenRequest(BaseModel):
+    requestedUserId: Optional[str] = None
+
+@router.post("/auth/session-token")
+def issue_session_token(
+    payload: Optional[TokenRequest] = None,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    db: Session = Depends(get_db)
+):
     """
-    Issue a cryptographically signed HMAC-SHA256 session token for authenticated operations.
+    Issue a cryptographically signed HMAC-SHA256 session token.
+    
+    TRUST BOUNDARY & AUTHORIZATION POLICY:
+    1. An unauthenticated caller CANNOT request a token for an arbitrary user ID.
+    2. In development workstation mode without existing credentials:
+       - Only mints a session token bound strictly to the active system identity ('analyst-default' or active Gmail account).
+       - If caller attempts to request an arbitrary/different user ID without presenting proof of ownership, request is rejected (403 Forbidden).
+    3. In production mode (ENVIRONMENT='production'):
+       - Calling without authenticated session or valid parent token is rejected (401 Unauthorized).
     """
-    token = create_access_token(user_id=user_id, role="analyst", expires_in_seconds=86400)
+    is_prod = getattr(settings, "ENVIRONMENT", "development").lower() == "production"
+    req_user = payload.requestedUserId.strip() if (payload and payload.requestedUserId and payload.requestedUserId.strip()) else None
+
+    # Check caller's existing token if provided
+    caller_token = None
+    if authorization and authorization.lower().startswith("bearer "):
+        caller_token = authorization[7:].strip()
+
+    authenticated_user = None
+    if caller_token:
+        caller_payload = verify_access_token(caller_token)
+        if not caller_payload or not caller_payload.get("sub"):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or expired authorization token presented.",
+                headers={"WWW-Authenticate": "Bearer"}
+            )
+        authenticated_user = caller_payload["sub"]
+
+    if is_prod and not authenticated_user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required to issue session tokens in production.",
+            headers={"WWW-Authenticate": "Bearer"}
+        )
+
+    # Resolve target identity:
+    if authenticated_user:
+        # Cannot mint tokens for another identity
+        if req_user and req_user != authenticated_user:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Cannot issue tokens for another user identity."
+            )
+        target_user = authenticated_user
+    else:
+        # Dev mode without token: Only permit system's active local analyst identity
+        active_acc = db.query(GmailAccountModel).filter(GmailAccountModel.is_active == True).first()
+        system_default = active_acc.user_id if active_acc and active_acc.user_id else "analyst-default"
+        
+        if req_user and req_user != system_default:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Access denied: Unauthenticated clients cannot request tokens for arbitrary identity '{req_user}'."
+            )
+        target_user = system_default
+
+    token = create_access_token(user_id=target_user, role="analyst", expires_in_seconds=86400)
+    
+    db.add(AuditLogModel(
+        user_id=target_user,
+        action="SESSION_TOKEN_ISSUED",
+        resource_type="AUTH_SESSION",
+        resource_id=target_user,
+        metadata_json={"user_id": target_user}
+    ))
+    db.commit()
+
     return {
         "accessToken": token,
         "tokenType": "Bearer",
-        "userId": user_id,
+        "userId": target_user,
         "expiresIn": 86400
     }
+
+@router.post("/auth/logout")
+def logout_session(
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    db: Session = Depends(get_db)
+):
+    """
+    Invalidate active session token and revoke future reuse.
+    """
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return {"success": True, "message": "No active session token to revoke."}
+
+    token = authorization[7:].strip()
+    payload = verify_access_token(token)
+    if payload:
+        user_id = payload.get("sub", "unknown")
+        revoke_access_token(token)
+        db.add(AuditLogModel(
+            user_id=user_id,
+            action="SESSION_TOKEN_REVOKED",
+            resource_type="AUTH_SESSION",
+            resource_id=user_id,
+            metadata_json={"revoked_token_sub": user_id}
+        ))
+        db.commit()
+    else:
+        revoke_access_token(token)
+
+    return {"success": True, "message": "Session token successfully invalidated and revoked."}
 
 @router.get("/health", response_model=HealthResponse)
 def health_check(db: Session = Depends(get_db)):

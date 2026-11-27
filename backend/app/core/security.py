@@ -4,14 +4,48 @@ import base64
 import json
 import time
 import re
+import secrets
 from pathlib import Path
-from typing import Tuple, Optional, Dict, Any
+from typing import Tuple, Optional, Dict, Any, Set
 
 from .config import settings
 
+# In-memory revocation set for invalidated session tokens (blacklist)
+_REVOKED_TOKENS: Set[str] = set()
+
+DEFAULT_WEAK_SECRETS = {
+    "tracex-secret-key-32-chars-aes",
+    "secret",
+    "changeme",
+    "12345678",
+    "password",
+    "default-secret-key"
+}
+
+def validate_production_secret() -> str:
+    """
+    Validate that the server possesses a cryptographically robust secret.
+    In production environments, raises RuntimeError if secret is missing or weak (< 32 characters or default).
+    """
+    raw_key = getattr(settings, "GMAIL_TOKEN_ENCRYPTION_KEY", "").strip()
+    is_prod = getattr(settings, "ENVIRONMENT", "development").lower() == "production"
+
+    if is_prod:
+        if not raw_key:
+            raise RuntimeError(
+                "[FATAL SECURITY ERROR] GMAIL_TOKEN_ENCRYPTION_KEY is missing in production environment. "
+                "Refusing to boot insecurely."
+            )
+        if len(raw_key) < 32 or raw_key in DEFAULT_WEAK_SECRETS:
+            raise RuntimeError(
+                f"[FATAL SECURITY ERROR] GMAIL_TOKEN_ENCRYPTION_KEY in production is weak ({len(raw_key)} chars). "
+                "Production requires a strong persistent random secret of at least 32 characters."
+            )
+    return raw_key or "tracex-secret-key-32-chars-aes"
+
 def _get_signing_key() -> bytes:
     """Derive HMAC secret key from server configuration."""
-    key = getattr(settings, "GMAIL_TOKEN_ENCRYPTION_KEY", "tracex-secret-key-32-chars-aes")
+    key = validate_production_secret()
     return key.encode("utf-8")
 
 def create_access_token(user_id: str, role: str = "analyst", expires_in_seconds: int = 86400) -> str:
@@ -19,8 +53,12 @@ def create_access_token(user_id: str, role: str = "analyst", expires_in_seconds:
     Generate a cryptographically signed HMAC-SHA256 session token.
     Token format: <base64url_payload>.<base64url_signature>
     """
+    if not user_id or not user_id.strip():
+        raise ValueError("Cannot issue token for empty or null user_id.")
+
     payload = {
-        "sub": user_id,
+        "jti": secrets.token_hex(16),
+        "sub": user_id.strip(),
         "role": role,
         "iat": int(time.time()),
         "exp": int(time.time()) + expires_in_seconds
@@ -30,15 +68,36 @@ def create_access_token(user_id: str, role: str = "analyst", expires_in_seconds:
     raw_signature = base64.urlsafe_b64encode(signature).decode("utf-8").rstrip("=")
     return f"{raw_payload}.{raw_signature}"
 
+def revoke_access_token(token: str) -> bool:
+    """Revoke an active session token, adding its jti or signature to the revocation blocklist."""
+    if not token or "." not in token:
+        return False
+    try:
+        raw_payload, raw_signature = token.strip().split(".", 1)
+        payload_bytes = base64.urlsafe_b64decode(raw_payload + "=" * (-len(raw_payload) % 4))
+        payload = json.loads(payload_bytes.decode("utf-8"))
+        jti = payload.get("jti")
+        if jti:
+            _REVOKED_TOKENS.add(jti)
+        _REVOKED_TOKENS.add(raw_signature)
+        return True
+    except Exception:
+        return False
+
 def verify_access_token(token: str) -> Optional[Dict[str, Any]]:
     """
-    Verify HMAC-SHA256 signature and expiration of a session token.
+    Verify HMAC-SHA256 signature, expiration, and revocation status of a session token.
     Returns decoded payload if valid, None otherwise.
     """
     if not token or "." not in token:
         return None
     try:
         raw_payload, raw_signature = token.strip().split(".", 1)
+        
+        # Check revocation list
+        if raw_signature in _REVOKED_TOKENS:
+            return None
+
         # Verify signature using constant-time comparison
         expected_sig = hmac.new(_get_signing_key(), raw_payload.encode("utf-8"), hashlib.sha256).digest()
         actual_sig = base64.urlsafe_b64decode(raw_signature + "=" * (-len(raw_signature) % 4))
@@ -48,8 +107,16 @@ def verify_access_token(token: str) -> Optional[Dict[str, Any]]:
         # Decode and verify payload
         payload_bytes = base64.urlsafe_b64decode(raw_payload + "=" * (-len(raw_payload) % 4))
         payload = json.loads(payload_bytes.decode("utf-8"))
+        
+        if payload.get("jti") in _REVOKED_TOKENS:
+            return None
+
         if "exp" in payload and time.time() > payload["exp"]:
             return None  # Expired token
+
+        if not payload.get("sub") or not isinstance(payload.get("sub"), str):
+            return None  # Malformed identity claim
+
         return payload
     except Exception:
         return None
