@@ -76,6 +76,30 @@ export const App: React.FC = () => {
     if (tabParam === 'mailbox') {
       setCurrentView('mailbox');
     }
+
+    // Secure Single-Use OAuth Code Exchange
+    const codeParam = params.get('code');
+    if (codeParam) {
+      // Exchange short-lived single-use code immediately for session token
+      apiClient.exchangeAuthCode(codeParam).then((res) => {
+        if (res.success && res.accessToken) {
+          // Token is securely stored in HttpOnly cookie and memory/sessionStorage
+          sessionStorage.setItem('tracex_auth_token', res.accessToken);
+        }
+      }).catch((err) => {
+        console.warn('[TRACE-X Auth] Auth code exchange error:', err);
+      }).finally(() => {
+        // Strip sensitive OAuth code and params from URL to prevent exposure in browser history & referrers
+        params.delete('code');
+        params.delete('connected');
+        const cleanUrl = window.location.pathname + (params.toString() ? `?${params.toString()}` : '');
+        window.history.replaceState({}, document.title, cleanUrl);
+      });
+    } else if (params.get('connected')) {
+      params.delete('connected');
+      const cleanUrl = window.location.pathname + (params.toString() ? `?${params.toString()}` : '');
+      window.history.replaceState({}, document.title, cleanUrl);
+    }
   }, []);
 
   useEffect(() => {

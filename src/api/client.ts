@@ -16,6 +16,22 @@ import { EvidenceItem, VerificationResult } from '../services/evidenceService';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 
+/**
+ * Helper to execute fetch requests with credentials (cookies) and optional Authorization header
+ */
+const authFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+  const token = typeof window !== 'undefined' ? sessionStorage.getItem('tracex_auth_token') : null;
+  const headers = new Headers(init?.headers || {});
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  return fetch(input, {
+    ...init,
+    credentials: init?.credentials || 'include',
+    headers
+  });
+};
+
 export interface AppNotification {
   id: string;
   caseId?: string | null;
@@ -633,7 +649,7 @@ export const apiClient = {
   // GET /api/gmail/status
   getGmailStatus: async (): Promise<GmailStatusResponse> => {
     try {
-      const res = await fetch(`${API_BASE_URL}/api/gmail/status`);
+      const res = await authFetch(`${API_BASE_URL}/api/gmail/status`);
       if (res.ok) {
         return await res.json();
       }
@@ -658,7 +674,7 @@ export const apiClient = {
   getGmailConnectUrl: async (state?: string): Promise<GmailConnectResponse | null> => {
     try {
       const qs = state ? `?state=${encodeURIComponent(state)}` : '';
-      const res = await fetch(`${API_BASE_URL}/api/gmail/connect${qs}`);
+      const res = await authFetch(`${API_BASE_URL}/api/gmail/connect${qs}`);
       if (res.ok) {
         return await res.json();
       }
@@ -666,6 +682,29 @@ export const apiClient = {
       console.warn('[TRACE-X] Error fetching Gmail connect URL:', err);
     }
     return null;
+  },
+
+  // POST /api/auth/exchange-code
+  exchangeAuthCode: async (code: string): Promise<{
+    success: boolean;
+    accessToken?: string;
+    tokenType?: string;
+    userId?: string;
+    expiresIn?: number;
+  }> => {
+    try {
+      const res = await authFetch(`${API_BASE_URL}/api/auth/exchange-code`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code })
+      });
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch (err) {
+      console.warn('[TRACE-X] Error exchanging authorization code:', err);
+    }
+    return { success: false };
   },
 
   // POST /api/gmail/sync
@@ -685,7 +724,7 @@ export const apiClient = {
     error?: string;
   }> => {
     try {
-      const res = await fetch(`${API_BASE_URL}/api/gmail/sync`, {
+      const res = await authFetch(`${API_BASE_URL}/api/gmail/sync`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ maxMessages })
@@ -717,7 +756,7 @@ export const apiClient = {
   // POST /api/gmail/pause
   pauseGmailSync: async (): Promise<{ success: boolean; status?: string; message?: string }> => {
     try {
-      const res = await fetch(`${API_BASE_URL}/api/gmail/pause`, { method: 'POST' });
+      const res = await authFetch(`${API_BASE_URL}/api/gmail/pause`, { method: 'POST' });
       return await res.json();
     } catch (err) {
       return { success: false, message: 'Failed to pause Gmail sync' };
@@ -727,7 +766,7 @@ export const apiClient = {
   // POST /api/gmail/resume
   resumeGmailSync: async (): Promise<{ success: boolean; status?: string; message?: string }> => {
     try {
-      const res = await fetch(`${API_BASE_URL}/api/gmail/resume`, { method: 'POST' });
+      const res = await authFetch(`${API_BASE_URL}/api/gmail/resume`, { method: 'POST' });
       return await res.json();
     } catch (err) {
       return { success: false, message: 'Failed to resume Gmail sync' };
@@ -737,7 +776,7 @@ export const apiClient = {
   // POST /api/gmail/disconnect
   disconnectGmail: async (): Promise<{ success: boolean; message?: string }> => {
     try {
-      const res = await fetch(`${API_BASE_URL}/api/gmail/disconnect`, { method: 'POST' });
+      const res = await authFetch(`${API_BASE_URL}/api/gmail/disconnect`, { method: 'POST' });
       return await res.json();
     } catch (err) {
       return { success: false, message: 'Failed to disconnect Gmail account' };
@@ -758,7 +797,7 @@ export const apiClient = {
       params.append('limit', limit.toString());
       params.append('offset', offset.toString());
 
-      const res = await fetch(`${API_BASE_URL}/api/gmail/messages?${params.toString()}`);
+      const res = await authFetch(`${API_BASE_URL}/api/gmail/messages?${params.toString()}`);
       if (res.ok) {
         return await res.json();
       }
@@ -771,7 +810,7 @@ export const apiClient = {
   // GET /api/gmail/messages/{id}
   getGmailMessageDetail: async (messageId: string): Promise<GmailSyncedMessage | null> => {
     try {
-      const res = await fetch(`${API_BASE_URL}/api/gmail/messages/${encodeURIComponent(messageId)}`);
+      const res = await authFetch(`${API_BASE_URL}/api/gmail/messages/${encodeURIComponent(messageId)}`);
       if (res.ok) {
         return await res.json();
       }
@@ -788,7 +827,7 @@ export const apiClient = {
     notes?: string
   ): Promise<{ success: boolean; messageId?: string; folder?: string; userOverride?: boolean; notes?: string }> => {
     try {
-      const res = await fetch(`${API_BASE_URL}/api/gmail/messages/${encodeURIComponent(messageId)}/reclassify`, {
+      const res = await authFetch(`${API_BASE_URL}/api/gmail/messages/${encodeURIComponent(messageId)}/reclassify`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ newFolder, notes })
@@ -802,7 +841,7 @@ export const apiClient = {
   // GET /api/gmail/sync-history
   getGmailSyncHistory: async (limit: number = 20): Promise<GmailSyncLog[]> => {
     try {
-      const res = await fetch(`${API_BASE_URL}/api/gmail/sync-history?limit=${limit}`);
+      const res = await authFetch(`${API_BASE_URL}/api/gmail/sync-history?limit=${limit}`);
       if (res.ok) {
         return await res.json();
       }

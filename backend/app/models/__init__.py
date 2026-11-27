@@ -4,7 +4,7 @@ from .threat_intel import ThreatIndicatorModel
 from .audit import AuditLogModel
 from .report import ReportModel
 from .gmail import GmailAccountModel, GmailSyncedMessageModel, GmailSyncLogModel
-from .auth import RevokedTokenModel
+from .auth import RevokedTokenModel, OAuthStateModel, SingleUseAuthCodeModel
 
 __all__ = [
     "CaseModel",
@@ -15,5 +15,7 @@ __all__ = [
     "GmailAccountModel",
     "GmailSyncedMessageModel",
     "GmailSyncLogModel",
-    "RevokedTokenModel"
+    "RevokedTokenModel",
+    "OAuthStateModel",
+    "SingleUseAuthCodeModel"
 ]

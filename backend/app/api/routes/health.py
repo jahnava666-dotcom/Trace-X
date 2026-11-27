@@ -1,6 +1,6 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, Header, status
+from fastapi import APIRouter, Depends, HTTPException, Header, Request, Response, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from sqlalchemy import text
@@ -9,6 +9,7 @@ from ...core.config import settings
 from ...core.security import create_access_token, verify_access_token, revoke_access_token
 from ...models.gmail import GmailAccountModel
 from ...models.audit import AuditLogModel
+from ...models.auth import SingleUseAuthCodeModel
 from ...schemas.forensics import HealthResponse
 
 router = APIRouter(tags=["System Health & Auth"])
@@ -16,10 +17,96 @@ router = APIRouter(tags=["System Health & Auth"])
 class TokenRequest(BaseModel):
     requestedUserId: Optional[str] = None
 
+class AuthCodeExchangeRequest(BaseModel):
+    code: str
+
+@router.post("/auth/exchange-code")
+def exchange_authorization_code(
+    payload: AuthCodeExchangeRequest,
+    response: Response,
+    request: Request,
+    db: Session = Depends(get_db)
+):
+    """
+    Exchange a short-lived (60s), single-use authorization code for an authentic session token.
+    Enforces strict single-use consumption and expiration checks.
+    Sets secure HttpOnly cookie AND returns the session token for client flexibility.
+    Never exposes session tokens in URLs or browser history.
+    """
+    if not payload.code or not payload.code.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Missing authorization code."
+        )
+
+    code_record = db.query(SingleUseAuthCodeModel).filter(
+        SingleUseAuthCodeModel.code == payload.code.strip()
+    ).first()
+
+    now = datetime.utcnow()
+
+    if not code_record:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid authorization code."
+        )
+
+    if code_record.is_consumed:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Authorization code has already been consumed (single-use replay violation)."
+        )
+
+    if code_record.expires_at < now:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Authorization code has expired."
+        )
+
+    # Mark as consumed immediately (Atomic Single-Use Enforcement)
+    code_record.is_consumed = True
+    db.commit()
+
+    # Issue full application session token
+    user_id = code_record.user_id
+    role = code_record.role or "analyst"
+    session_token = create_access_token(user_id=user_id, role=role, expires_in_seconds=86400)
+
+    # Set secure HttpOnly session cookie
+    is_prod = getattr(settings, "ENVIRONMENT", "development").lower() == "production"
+    response.set_cookie(
+        key="tracex_session",
+        value=session_token,
+        max_age=86400,
+        httponly=True,
+        secure=is_prod or request.url.scheme == "https",
+        samesite="lax",
+        path="/"
+    )
+
+    db.add(AuditLogModel(
+        user_id=user_id,
+        action="AUTH_CODE_EXCHANGED",
+        resource_type="AUTH_SESSION",
+        resource_id=user_id,
+        metadata_json={"user_id": user_id, "code_id": code_record.id}
+    ))
+    db.commit()
+
+    return {
+        "success": True,
+        "accessToken": session_token,
+        "tokenType": "Bearer",
+        "userId": user_id,
+        "expiresIn": 86400
+    }
+
 @router.post("/auth/session-token")
 def issue_session_token(
     payload: Optional[TokenRequest] = None,
     authorization: Optional[str] = Header(None, alias="Authorization"),
+    request: Request = None,
+    response: Response = None,
     db: Session = Depends(get_db)
 ):
     """
@@ -81,6 +168,18 @@ def issue_session_token(
         target_user = system_default
 
     token = create_access_token(user_id=target_user, role="analyst", expires_in_seconds=86400)
+
+    if response is not None:
+        scheme = request.url.scheme if request else "http"
+        response.set_cookie(
+            key="tracex_session",
+            value=token,
+            max_age=86400,
+            httponly=True,
+            secure=is_prod or scheme == "https",
+            samesite="lax",
+            path="/"
+        )
     
     db.add(AuditLogModel(
         user_id=target_user,
@@ -101,15 +200,25 @@ def issue_session_token(
 @router.post("/auth/logout")
 def logout_session(
     authorization: Optional[str] = Header(None, alias="Authorization"),
+    request: Request = None,
+    response: Response = None,
     db: Session = Depends(get_db)
 ):
     """
-    Invalidate active session token and persist revocation across workers and restarts.
+    Invalidate active session token, clear HttpOnly session cookie, and persist revocation across workers and restarts.
     """
-    if not authorization or not authorization.lower().startswith("bearer "):
+    token = None
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization[7:].strip()
+    elif request and request.cookies.get("tracex_session"):
+        token = request.cookies.get("tracex_session")
+
+    if response is not None:
+        response.delete_cookie(key="tracex_session", path="/", samesite="lax")
+
+    if not token:
         return {"success": True, "message": "No active session token to revoke."}
 
-    token = authorization[7:].strip()
     payload = verify_access_token(token, db=db)
     if payload:
         user_id = payload.get("sub", "unknown")

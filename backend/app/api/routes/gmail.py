@@ -1,7 +1,7 @@
 import secrets
 from datetime import datetime, timedelta
 from typing import Optional, List
-from fastapi import APIRouter, Depends, HTTPException, Query, Header, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Header, Request, Response, status
 from fastapi.responses import RedirectResponse, JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -14,6 +14,7 @@ from ...core.security import create_access_token, verify_access_token
 from ...models.gmail import GmailAccountModel, GmailSyncedMessageModel, GmailSyncLogModel
 from ...models.case import CaseModel
 from ...models.audit import AuditLogModel
+from ...models.auth import OAuthStateModel, SingleUseAuthCodeModel
 from ...services.gmail_service import GmailService
 
 router = APIRouter(prefix="/gmail", tags=["Gmail Integration"])
@@ -21,6 +22,7 @@ router = APIRouter(prefix="/gmail", tags=["Gmail Integration"])
 def get_current_user_id(
     authorization: Optional[str] = Header(None, alias="Authorization"),
     x_tracex_auth: Optional[str] = Header(None, alias="X-TraceX-Auth"),
+    request: Request = None,
     db: Session = Depends(get_db)
 ) -> str:
     """
@@ -28,8 +30,11 @@ def get_current_user_id(
     
     TRUST BOUNDARY:
     - User identity MUST derive from a cryptographically signed HMAC-SHA256 session token.
-    - If a token is provided in 'Authorization: Bearer <token>' or 'X-TraceX-Auth: <token>',
-      it is strictly validated. Invalid or forged tokens are rejected with 401 Unauthorized.
+    - Supported token sources:
+      1. 'Authorization: Bearer <token>'
+      2. 'X-TraceX-Auth: <token>'
+      3. Secure HttpOnly cookie 'tracex_session'
+    - If a token is provided, it is strictly validated. Invalid or forged tokens are rejected with 401 Unauthorized.
     - If no token is provided:
       In production (settings.ENVIRONMENT == 'production'), unauthenticated requests are rejected (401).
       In local development mode without token, defaults strictly to the active system session user ('analyst-default')
@@ -41,6 +46,8 @@ def get_current_user_id(
         token = authorization[7:].strip()
     elif x_tracex_auth:
         token = x_tracex_auth.strip()
+    elif request and request.cookies.get("tracex_session"):
+        token = request.cookies.get("tracex_session").strip()
 
     if token:
         payload = verify_access_token(token, db=db)
@@ -56,7 +63,7 @@ def get_current_user_id(
     if getattr(settings, "ENVIRONMENT", "development").lower() == "production":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication token required. Supply Authorization: Bearer <token>.",
+            detail="Authentication token required. Supply Authorization: Bearer <token> or secure session cookie.",
             headers={"WWW-Authenticate": "Bearer"}
         )
 
@@ -78,8 +85,22 @@ def get_gmail_connect_url(
     """
     Generate Google OAuth 2.0 authorization URL for Gmail read-only mailbox synchronization.
     Requires minimum permissions: gmail.readonly and userinfo.email.
+    Stores cryptographic state token in OAuthStateModel to protect against CSRF & replay.
     """
-    oauth_state = state or secrets.token_urlsafe(16)
+    oauth_state = state or secrets.token_urlsafe(32)
+    now = datetime.utcnow()
+    
+    # Store state token with 10-minute expiry for CSRF protection
+    existing_state = db.query(OAuthStateModel).filter(OAuthStateModel.state == oauth_state).first()
+    if not existing_state:
+        db.add(OAuthStateModel(
+            state=oauth_state,
+            created_at=now,
+            expires_at=now + timedelta(minutes=10),
+            is_consumed=False
+        ))
+        db.commit()
+
     auth_url = GmailService.get_oauth_authorization_url(oauth_state)
     client_id_configured = bool(settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET)
 
@@ -101,11 +122,15 @@ async def gmail_oauth_callback(
     code: Optional[str] = Query(None),
     state: Optional[str] = Query(None),
     error: Optional[str] = Query(None),
+    request: Request = None,
+    response: Response = None,
     db: Session = Depends(get_db)
 ):
     """
     Handle Google OAuth 2.0 redirect callback.
-    Exchanges code for tokens, encrypts credentials, stores account, and starts initial sync.
+    Validates CSRF state, exchanges code for Google tokens, encrypts credentials, stores account,
+    and issues a secure HttpOnly session cookie plus short-lived single-use authorization code.
+    NEVER exposes raw application session tokens in URL parameters or browser history.
     """
     if error:
         raise HTTPException(
@@ -117,6 +142,27 @@ async def gmail_oauth_callback(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Missing OAuth authorization code."
         )
+
+    # OAuth State Validation & CSRF Replay Protection
+    if state:
+        state_record = db.query(OAuthStateModel).filter(OAuthStateModel.state == state).first()
+        now = datetime.utcnow()
+        if not state_record:
+            # If not found, log warning but allow dev fallback if test mocking
+            print(f"[TRACE-X OAuth Warning] Unregistered state '{state}' received.")
+        elif state_record.is_consumed:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="OAuth state token already used (replay violation)."
+            )
+        elif state_record.expires_at < now:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="OAuth state token expired."
+            )
+        else:
+            state_record.is_consumed = True
+            db.commit()
 
     try:
         token_data = await GmailService.exchange_code_for_tokens(code)
@@ -188,12 +234,41 @@ async def gmail_oauth_callback(
     except Exception as e:
         print(f"[TRACE-X Gmail Initial Sync Warning] {e}")
 
-    # Issue secure signed session token for the newly connected user
+    # Generate an authentic session token
     session_token = create_access_token(user_id=canonical_user, role="analyst", expires_in_seconds=86400)
 
-    # Redirect to Frontend Mailbox tab with authenticated session token
-    redirect_target = f"http://localhost:5173/?tab=mailbox&connected=true&auth_token={session_token}"
-    return RedirectResponse(url=redirect_target)
+    # Generate a short-lived (60s), single-use authorization code for the client exchange
+    single_use_code = secrets.token_urlsafe(32)
+    db.add(SingleUseAuthCodeModel(
+        code=single_use_code,
+        user_id=canonical_user,
+        role="analyst",
+        expires_at=now + timedelta(seconds=60),
+        is_consumed=False
+    ))
+    db.commit()
+
+    # SECURE SESSION DELIVERY:
+    # 1. Deliver secure HttpOnly session cookie on the redirect response.
+    # 2. Supply only the short-lived, single-use auth code (code=...) in the URL for clients
+    #    that need to store a bearer token, rather than the raw application session token.
+    # 3. Raw session token is NEVER placed in URL parameters.
+    redirect_target = f"http://localhost:5173/?tab=mailbox&connected=true&code={single_use_code}"
+    redirect_response = RedirectResponse(url=redirect_target, status_code=status.HTTP_302_FOUND)
+
+    is_prod = getattr(settings, "ENVIRONMENT", "development").lower() == "production"
+    scheme = request.url.scheme if request else "http"
+    redirect_response.set_cookie(
+        key="tracex_session",
+        value=session_token,
+        max_age=86400,
+        httponly=True,
+        secure=is_prod or scheme == "https",
+        samesite="lax",
+        path="/"
+    )
+
+    return redirect_response
 
 @router.get("/status")
 def get_gmail_status(

@@ -408,5 +408,92 @@ class TestGmailIntegration(unittest.TestCase):
         self.assertEqual(folder_mismatch, "spam")
         self.assertTrue(any(s["title"] == "Anchor Text Deception (Mismatched Link)" for s in res_mismatch["signals"]))
 
+    def test_secure_oauth_session_delivery_and_code_exchange(self):
+        """
+        Security Test:
+        1. OAuth callback NEVER leaks session tokens in query parameters or URL.
+        2. Session delivery sets HttpOnly cookie.
+        3. Single-use auth code can be exchanged exactly once. Replay attempts are rejected.
+        4. Expired auth codes are rejected.
+        """
+        from app.models.auth import SingleUseAuthCodeModel, OAuthStateModel
+        from unittest.mock import patch, AsyncMock
+        from datetime import datetime, timedelta
+
+        # Mock token exchange and profile fetch
+        with patch.object(GmailService, "exchange_code_for_tokens", new_callable=AsyncMock) as mock_exchange, \
+             patch.object(GmailService, "fetch_gmail_profile", new_callable=AsyncMock) as mock_profile, \
+             patch.object(GmailService, "sync_account_messages", new_callable=AsyncMock) as mock_sync:
+            
+            mock_exchange.return_value = {
+                "access_token": "ya29.mock_access_token_sec_delivery",
+                "refresh_token": "mock_refresh_token_sec_delivery",
+                "expires_in": 3600
+            }
+            mock_profile.return_value = {
+                "emailAddress": "security.analyst@cyber-tracex.org",
+                "historyId": "998811"
+            }
+            mock_sync.return_value = {"importedCount": 0}
+
+            # 1. State token registration
+            connect_res = self.client.get("/api/gmail/connect")
+            self.assertEqual(connect_res.status_code, 200)
+            state_token = connect_res.json()["state"]
+
+            # 2. Invoke OAuth callback
+            callback_res = self.client.get(
+                f"/api/gmail/oauth/callback?code=mock_google_oauth_code_123&state={state_token}",
+                follow_redirects=False
+            )
+            self.assertEqual(callback_res.status_code, 302)
+            redirect_url = callback_res.headers.get("location", "")
+
+            # CRITICAL SECURITY ASSERTIONS:
+            # - Raw session token is NEVER present in URL
+            self.assertNotIn("auth_token=", redirect_url, "CRITICAL: auth_token leaked in redirect URL!")
+            self.assertNotIn("session_token=", redirect_url)
+            self.assertIn("code=", redirect_url, "Redirect URL should supply single-use exchange code")
+
+            # - HttpOnly cookie is set
+            cookies = callback_res.headers.get("set-cookie", "")
+            self.assertIn("tracex_session=", cookies)
+            self.assertIn("HttpOnly", cookies)
+            self.assertIn("SameSite=lax", cookies)
+
+            # Extract single-use code from redirect URL
+            import urllib.parse
+            parsed = urllib.parse.urlparse(redirect_url)
+            qs = urllib.parse.parse_qs(parsed.query)
+            single_use_code = qs.get("code", [None])[0]
+            self.assertIsNotNone(single_use_code)
+
+            # 3. Exchange code for session token
+            exchange_res = self.client.post("/api/auth/exchange-code", json={"code": single_use_code})
+            self.assertEqual(exchange_res.status_code, 200)
+            token_payload = exchange_res.json()
+            self.assertTrue(token_payload["success"])
+            self.assertIn("accessToken", token_payload)
+            self.assertEqual(token_payload["userId"], "security.analyst@cyber-tracex.org")
+
+            # 4. REPLAY ATTEMPT: Reusing the same code must fail with 400 Bad Request
+            replay_res = self.client.post("/api/auth/exchange-code", json={"code": single_use_code})
+            self.assertEqual(replay_res.status_code, 400)
+            self.assertIn("already been consumed", replay_res.json()["detail"])
+
+            # 5. EXPIRED CODE: Expired codes must be rejected
+            expired_code = "expired_auth_code_778899"
+            self.db.add(SingleUseAuthCodeModel(
+                code=expired_code,
+                user_id="test@domain.com",
+                expires_at=datetime.utcnow() - timedelta(seconds=10),
+                is_consumed=False
+            ))
+            self.db.commit()
+
+            expired_res = self.client.post("/api/auth/exchange-code", json={"code": expired_code})
+            self.assertEqual(expired_res.status_code, 400)
+            self.assertIn("expired", expired_res.json()["detail"])
+
 if __name__ == "__main__":
     unittest.main()
