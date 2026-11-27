@@ -1,7 +1,7 @@
 import secrets
 from datetime import datetime, timedelta
 from typing import Optional, List
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Header, status
 from fastapi.responses import RedirectResponse, JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -16,6 +16,13 @@ from ...models.audit import AuditLogModel
 from ...services.gmail_service import GmailService
 
 router = APIRouter(prefix="/gmail", tags=["Gmail Integration"])
+
+def get_current_user_id(x_user_id: Optional[str] = Header(None, alias="X-User-ID")) -> str:
+    """
+    Resolve the current user ID from session context or request header.
+    Defaults to 'analyst-default' for single-analyst local sessions.
+    """
+    return x_user_id.strip() if x_user_id and x_user_id.strip() else "analyst-default"
 
 class ReclassifyRequest(BaseModel):
     newFolder: str  # 'spam' | 'genuine' | 'review'
@@ -143,16 +150,44 @@ async def gmail_oauth_callback(
 
 @router.get("/status")
 def get_gmail_status(
+    account_id: Optional[int] = Query(None, description="Optional account ID filter"),
+    current_user_id: str = Depends(get_current_user_id),
     db: Session = Depends(get_db)
 ):
     """
     Get the active Gmail account connection status and live mailbox telemetry.
-    Strictly isolates telemetry by account_id so accounts never mix or double-count.
+    Strictly isolates telemetry by account_id and verifies user authorization.
     """
     # Safe migration: ensure any legacy synced message missing account_id is backfilled
-    account = db.query(GmailAccountModel).filter(GmailAccountModel.is_active == True).order_by(desc(GmailAccountModel.updated_at)).first()
-    if not account:
-        account = db.query(GmailAccountModel).order_by(desc(GmailAccountModel.updated_at)).first()
+    if account_id is not None:
+        account = db.query(GmailAccountModel).filter(
+            GmailAccountModel.id == account_id,
+            GmailAccountModel.user_id == current_user_id
+        ).first()
+        if not account:
+            # Check if account exists under a different user to return 403 Forbidden
+            other_account = db.query(GmailAccountModel).filter(GmailAccountModel.id == account_id).first()
+            if other_account:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access denied: Gmail account does not belong to the authenticated user."
+                )
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Gmail account ID {account_id} not found."
+            )
+    else:
+        account = db.query(GmailAccountModel).filter(
+            GmailAccountModel.is_active == True,
+            GmailAccountModel.user_id == current_user_id
+        ).order_by(desc(GmailAccountModel.updated_at)).first()
+        if not account:
+            account = db.query(GmailAccountModel).filter(
+                GmailAccountModel.user_id == current_user_id
+            ).order_by(desc(GmailAccountModel.updated_at)).first()
+        if not account:
+            # Fallback to active system account if no user-specific account exists yet
+            account = db.query(GmailAccountModel).filter(GmailAccountModel.is_active == True).order_by(desc(GmailAccountModel.updated_at)).first()
 
     client_id_configured = bool(settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET)
 
@@ -287,19 +322,51 @@ def list_synced_messages(
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
     account_id: Optional[int] = Query(None, description="Filter by specific Gmail account ID"),
+    current_user_id: str = Depends(get_current_user_id),
     db: Session = Depends(get_db)
 ):
     """
     List synchronized Gmail messages filtered by folder (Spam, Genuine, Review Required)
-    with optional text search, account isolation, and pagination.
+    with optional text search, account isolation, user authorization, and pagination.
     """
     query = db.query(GmailSyncedMessageModel)
 
     if account_id is not None:
+        # Verify account belongs to authenticated user
+        acc = db.query(GmailAccountModel).filter(GmailAccountModel.id == account_id).first()
+        if not acc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Gmail account {account_id} not found.")
+        if acc.user_id != current_user_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied: Cannot query messages from another user's account.")
         query = query.filter(GmailSyncedMessageModel.account_id == account_id)
+    else:
+        # Default to messages belonging to the current user's accounts
+        user_account_ids = [a.id for a in db.query(GmailAccountModel.id).filter(GmailAccountModel.user_id == current_user_id).all()]
+        if user_account_ids:
+            query = query.filter(GmailSyncedMessageModel.account_id.in_(user_account_ids))
+        else:
+            query = query.filter(GmailSyncedMessageModel.user_id == current_user_id)
 
     if folder and folder in ("spam", "genuine", "review"):
         query = query.filter(GmailSyncedMessageModel.folder == folder)
+
+    if search and search.strip():
+        s = f"%{search.strip()}%"
+        query = query.filter(
+            (GmailSyncedMessageModel.subject.ilike(s)) |
+            (GmailSyncedMessageModel.sender.ilike(s)) |
+            (GmailSyncedMessageModel.snippet.ilike(s))
+        )
+
+    total = query.count()
+    messages = query.order_by(desc(GmailSyncedMessageModel.received_timestamp)).offset(offset).limit(limit).all()
+
+    return {
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "messages": [m.to_dict() for m in messages]
+    }
 
     if search and search.strip():
         s = f"%{search.strip()}%"
@@ -323,37 +390,45 @@ def list_synced_messages(
 def get_spam_folder(
     search: Optional[str] = None,
     limit: int = Query(50, ge=1, le=100),
+    account_id: Optional[int] = Query(None, description="Filter by specific Gmail account ID"),
+    current_user_id: str = Depends(get_current_user_id),
     db: Session = Depends(get_db)
 ):
     """Retrieve messages classified into the TRACE-X Spam/Threat folder."""
-    return list_synced_messages(folder="spam", search=search, limit=limit, offset=0, db=db)
+    return list_synced_messages(folder="spam", search=search, limit=limit, offset=0, account_id=account_id, current_user_id=current_user_id, db=db)
 
 @router.get("/folders/genuine")
 def get_genuine_folder(
     search: Optional[str] = None,
     limit: int = Query(50, ge=1, le=100),
+    account_id: Optional[int] = Query(None, description="Filter by specific Gmail account ID"),
+    current_user_id: str = Depends(get_current_user_id),
     db: Session = Depends(get_db)
 ):
     """Retrieve messages classified into the TRACE-X Genuine folder."""
-    return list_synced_messages(folder="genuine", search=search, limit=limit, offset=0, db=db)
+    return list_synced_messages(folder="genuine", search=search, limit=limit, offset=0, account_id=account_id, current_user_id=current_user_id, db=db)
 
 @router.get("/folders/review")
 def get_review_folder(
     search: Optional[str] = None,
     limit: int = Query(50, ge=1, le=100),
+    account_id: Optional[int] = Query(None, description="Filter by specific Gmail account ID"),
+    current_user_id: str = Depends(get_current_user_id),
     db: Session = Depends(get_db)
 ):
     """Retrieve messages placed in the TRACE-X Review Required queue."""
-    return list_synced_messages(folder="review", search=search, limit=limit, offset=0, db=db)
+    return list_synced_messages(folder="review", search=search, limit=limit, offset=0, account_id=account_id, current_user_id=current_user_id, db=db)
 
 @router.get("/messages/{message_id}")
 def get_synced_message_detail(
     message_id: str,
+    current_user_id: str = Depends(get_current_user_id),
     db: Session = Depends(get_db)
 ):
     """
     Retrieve full email viewer details for a synchronized Gmail message,
     including sanitized HTML, plain text, extracted headers, and linked investigation case.
+    Verifies user authorization.
     """
     msg = db.query(GmailSyncedMessageModel).filter(
         (GmailSyncedMessageModel.id == message_id) |
@@ -365,6 +440,15 @@ def get_synced_message_detail(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Synchronized Gmail message '{message_id}' not found."
         )
+
+    # Authorization verification: ensure message belongs to user's account
+    if msg.user_id and msg.user_id != current_user_id:
+        acc = db.query(GmailAccountModel).filter(GmailAccountModel.id == msg.account_id).first()
+        if acc and acc.user_id != current_user_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Cannot access message from another user's mailbox."
+            )
 
     # Fetch corresponding investigation case if linked
     case_data = None

@@ -150,6 +150,7 @@ class TestGmailIntegration(unittest.TestCase):
             id=f"synced-{test_msg_id}",
             gmail_message_id=test_msg_id,
             account_id=test_account.id,
+            user_id=test_account.user_id,
             sender="billing@suspicious-bank-verify.com",
             subject="Urgent: Invoice #98421 Past Due",
             snippet="Please verify your banking credentials to settle account.",
@@ -165,14 +166,20 @@ class TestGmailIntegration(unittest.TestCase):
         self.db.commit()
         self.db.refresh(test_msg)
 
-        # 1. Fetch via GET /api/gmail/messages?folder=review
-        res_list = self.client.get("/api/gmail/messages?folder=review")
+        # 1. Fetch via GET /api/gmail/messages?folder=review with account's user authorization
+        res_list = self.client.get(
+            f"/api/gmail/messages?folder=review&account_id={test_account.id}",
+            headers={"X-User-ID": test_account.user_id}
+        )
         self.assertEqual(res_list.status_code, 200)
         msg_ids = [m["gmailMessageId"] for m in res_list.json()["messages"]]
         self.assertIn(test_msg_id, msg_ids)
 
         # 2. Fetch via GET /api/gmail/messages/{id}
-        res_detail = self.client.get(f"/api/gmail/messages/{test_msg.id}")
+        res_detail = self.client.get(
+            f"/api/gmail/messages/{test_msg.id}",
+            headers={"X-User-ID": test_account.user_id}
+        )
         self.assertEqual(res_detail.status_code, 200)
         detail_data = res_detail.json()
         self.assertEqual(detail_data["subject"], "Urgent: Invoice #98421 Past Due")
