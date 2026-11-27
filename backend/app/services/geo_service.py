@@ -143,14 +143,14 @@ def extract_all_ips_from_text(text: str) -> List[Tuple[str, str]]:
             except ValueError:
                 pass
 
-    # 2. IPv6 extraction from brackets, client-ip=, or standard colon patterns
-    v6_candidates = re.findall(r"\[([0-9a-fA-F:]+)\]|client-ip=([0-9a-fA-F:]+)|\b([0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){2,7})\b", normalized)
+    # 2. IPv6 extraction from brackets, client-ip=, or standard/compressed colon patterns
+    v6_candidates = re.findall(r"\[([0-9a-fA-F:]+)\]|client-ip=([0-9a-fA-F:]+)|\b([0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{0,4}){1,7})\b", normalized)
     for token_tuple in v6_candidates:
         cand = next((t for t in token_tuple if t), "").strip()
         if ":" in cand and cand not in seen:
             try:
-                ipaddress.IPv6Address(cand)
-                results.append((cand, "IPv6"))
+                ip_obj = ipaddress.IPv6Address(cand)
+                results.append((str(ip_obj), "IPv6"))
                 seen.add(cand)
             except ValueError:
                 pass
@@ -158,25 +158,32 @@ def extract_all_ips_from_text(text: str) -> List[Tuple[str, str]]:
     return results
 
 def extract_ip_from_text(text: str) -> Optional[str]:
-    """Extract first valid IPv4 or IPv6 address from string."""
-    # Try IPv4 first
-    match = re.search(r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b", text)
-    if match:
-        ip = match.group(0)
+    """Extract first valid IPv4 or IPv6 address from string or validate direct IP input."""
+    if not text:
+        return None
+    raw = text.strip().strip("[]'\"")
+    # 1. Direct validation of pure IP address input
+    try:
+        ip_obj = ipaddress.ip_address(raw)
+        return str(ip_obj)
+    except ValueError:
+        pass
+
+    # 2. Extract IPv4 from text
+    match_v4 = re.search(r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b", text)
+    if match_v4:
+        cand = match_v4.group(0)
         try:
-            ipaddress.ip_address(ip)
-            return ip
+            ipaddress.IPv4Address(cand)
+            return cand
         except ValueError:
             pass
-    # Try IPv6
-    match_v6 = re.search(r"\b(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}\b", text)
-    if match_v6:
-        ip_v6 = match_v6.group(0)
-        try:
-            ipaddress.ip_address(ip_v6)
-            return ip_v6
-        except ValueError:
-            pass
+
+    # 3. Extract IPv6 from text
+    all_ips = extract_all_ips_from_text(text)
+    if all_ips:
+        return all_ips[0][0]
+
     return None
 
 def get_cached_result(ip_normalized: str) -> Optional[Dict[str, Any]]:

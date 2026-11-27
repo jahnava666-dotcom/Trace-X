@@ -1,5 +1,6 @@
 import re
 import email
+import secrets
 from email import policy
 from email.message import EmailMessage
 from datetime import datetime, timezone
@@ -1321,7 +1322,8 @@ async def parse_and_analyze_email(
         origin_ip=origin_ip
     )
 
-    case_num = f"CASE-{datetime.now(timezone.utc).strftime('%y%m')}-{int(datetime.now(timezone.utc).timestamp()) % 10000:04d}"
+    now_case_utc = datetime.now(timezone.utc)
+    case_num = f"CASE-{now_case_utc.strftime('%y%m')}-{int(now_case_utc.timestamp() * 1000) % 900000 + 100000}-{secrets.token_hex(2).upper()}"
 
     # Timeline events
     timeline_events = [
