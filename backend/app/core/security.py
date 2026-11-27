@@ -1,7 +1,58 @@
 import hashlib
+import hmac
+import base64
+import json
+import time
 import re
 from pathlib import Path
-from typing import Tuple
+from typing import Tuple, Optional, Dict, Any
+
+from .config import settings
+
+def _get_signing_key() -> bytes:
+    """Derive HMAC secret key from server configuration."""
+    key = getattr(settings, "GMAIL_TOKEN_ENCRYPTION_KEY", "tracex-secret-key-32-chars-aes")
+    return key.encode("utf-8")
+
+def create_access_token(user_id: str, role: str = "analyst", expires_in_seconds: int = 86400) -> str:
+    """
+    Generate a cryptographically signed HMAC-SHA256 session token.
+    Token format: <base64url_payload>.<base64url_signature>
+    """
+    payload = {
+        "sub": user_id,
+        "role": role,
+        "iat": int(time.time()),
+        "exp": int(time.time()) + expires_in_seconds
+    }
+    raw_payload = base64.urlsafe_b64encode(json.dumps(payload, separators=(',', ':')).encode("utf-8")).decode("utf-8").rstrip("=")
+    signature = hmac.new(_get_signing_key(), raw_payload.encode("utf-8"), hashlib.sha256).digest()
+    raw_signature = base64.urlsafe_b64encode(signature).decode("utf-8").rstrip("=")
+    return f"{raw_payload}.{raw_signature}"
+
+def verify_access_token(token: str) -> Optional[Dict[str, Any]]:
+    """
+    Verify HMAC-SHA256 signature and expiration of a session token.
+    Returns decoded payload if valid, None otherwise.
+    """
+    if not token or "." not in token:
+        return None
+    try:
+        raw_payload, raw_signature = token.strip().split(".", 1)
+        # Verify signature using constant-time comparison
+        expected_sig = hmac.new(_get_signing_key(), raw_payload.encode("utf-8"), hashlib.sha256).digest()
+        actual_sig = base64.urlsafe_b64decode(raw_signature + "=" * (-len(raw_signature) % 4))
+        if not hmac.compare_digest(expected_sig, actual_sig):
+            return None
+        
+        # Decode and verify payload
+        payload_bytes = base64.urlsafe_b64decode(raw_payload + "=" * (-len(raw_payload) % 4))
+        payload = json.loads(payload_bytes.decode("utf-8"))
+        if "exp" in payload and time.time() > payload["exp"]:
+            return None  # Expired token
+        return payload
+    except Exception:
+        return None
 
 def compute_sha256_bytes(data: bytes) -> str:
     """Compute standard SHA-256 hex digest for binary data."""

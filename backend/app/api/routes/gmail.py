@@ -10,6 +10,7 @@ from sqlalchemy import desc
 from ...db.session import get_db
 from ...core.config import settings
 from ...core.encryption import encrypt_token, decrypt_token
+from ...core.security import create_access_token, verify_access_token
 from ...models.gmail import GmailAccountModel, GmailSyncedMessageModel, GmailSyncLogModel
 from ...models.case import CaseModel
 from ...models.audit import AuditLogModel
@@ -17,12 +18,50 @@ from ...services.gmail_service import GmailService
 
 router = APIRouter(prefix="/gmail", tags=["Gmail Integration"])
 
-def get_current_user_id(x_user_id: Optional[str] = Header(None, alias="X-User-ID")) -> str:
+def get_current_user_id(
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    x_tracex_auth: Optional[str] = Header(None, alias="X-TraceX-Auth"),
+    db: Session = Depends(get_db)
+) -> str:
     """
-    Resolve the current user ID from session context or request header.
-    Defaults to 'analyst-default' for single-analyst local sessions.
+    Authenticate and resolve user identity.
+    
+    TRUST BOUNDARY:
+    - User identity MUST derive from a cryptographically signed HMAC-SHA256 session token.
+    - If a token is provided in 'Authorization: Bearer <token>' or 'X-TraceX-Auth: <token>',
+      it is strictly validated. Invalid or forged tokens are rejected with 401 Unauthorized.
+    - If no token is provided:
+      In production (settings.ENVIRONMENT == 'production'), unauthenticated requests are rejected (401).
+      In local development mode without token, defaults strictly to the active system session user ('analyst-default')
+      and NEVER binds to arbitrary unauthenticated accounts.
+    - Direct client injection of arbitrary user IDs without valid signatures is completely rejected.
     """
-    return x_user_id.strip() if x_user_id and x_user_id.strip() else "analyst-default"
+    token = None
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization[7:].strip()
+    elif x_tracex_auth:
+        token = x_tracex_auth.strip()
+
+    if token:
+        payload = verify_access_token(token)
+        if not payload or not payload.get("sub"):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or expired authentication token. Re-authentication required.",
+                headers={"WWW-Authenticate": "Bearer"}
+            )
+        return payload["sub"]
+
+    # Production environment check: strictly require signed token
+    if getattr(settings, "ENVIRONMENT", "development").lower() == "production":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication token required. Supply Authorization: Bearer <token>.",
+            headers={"WWW-Authenticate": "Bearer"}
+        )
+
+    # Local single-user development mode: bound strictly to the primary local analyst
+    return "analyst-default"
 
 class ReclassifyRequest(BaseModel):
     newFolder: str  # 'spam' | 'genuine' | 'review'

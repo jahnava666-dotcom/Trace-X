@@ -166,10 +166,14 @@ class TestGmailIntegration(unittest.TestCase):
         self.db.commit()
         self.db.refresh(test_msg)
 
-        # 1. Fetch via GET /api/gmail/messages?folder=review with account's user authorization
+        # 1. Fetch via GET /api/gmail/messages?folder=review with signed token authorization
+        from app.core.security import create_access_token
+        auth_token = create_access_token(user_id=test_account.user_id)
+        auth_headers = {"Authorization": f"Bearer {auth_token}"}
+
         res_list = self.client.get(
             f"/api/gmail/messages?folder=review&account_id={test_account.id}",
-            headers={"X-User-ID": test_account.user_id}
+            headers=auth_headers
         )
         self.assertEqual(res_list.status_code, 200)
         msg_ids = [m["gmailMessageId"] for m in res_list.json()["messages"]]
@@ -178,7 +182,7 @@ class TestGmailIntegration(unittest.TestCase):
         # 2. Fetch via GET /api/gmail/messages/{id}
         res_detail = self.client.get(
             f"/api/gmail/messages/{test_msg.id}",
-            headers={"X-User-ID": test_account.user_id}
+            headers=auth_headers
         )
         self.assertEqual(res_detail.status_code, 200)
         detail_data = res_detail.json()
