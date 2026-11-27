@@ -1108,10 +1108,13 @@ async def parse_and_analyze_email(
     return_path = msg.get("Return-Path", f"<bounce@{extract_domain(from_addr) or 'relay.org'}>")
     message_id = msg.get("Message-ID", f"<{datetime.now(timezone.utc).timestamp()}@tracex.soc>")
 
-    # 2. Extract Body Content
+    # 2. Extract Body Content safely with decompression & path sanitization
     body_text = ""
     body_html = ""
     attachments: List[Dict[str, Any]] = []
+    MAX_ATTACHMENT_SIZE = 25 * 1024 * 1024  # 25 MB per attachment
+    MAX_TOTAL_ATTACHMENTS_SIZE = 50 * 1024 * 1024  # 50 MB total limit to protect from decompression exhaustion
+    total_attachment_bytes = 0
 
     if msg.is_multipart():
         for part in msg.walk():
@@ -1119,35 +1122,61 @@ async def parse_and_analyze_email(
             content_type = part.get_content_type()
 
             if "attachment" in content_disposition or part.get_filename():
-                att_filename = part.get_filename() or "extracted_artifact.bin"
-                payload = part.get_payload(decode=True) or b""
+                raw_att_filename = part.get_filename() or "extracted_artifact.bin"
+                # Path Traversal Protection: strictly sanitize filename
+                from ..core.security import sanitize_filename
+                clean_att_name = sanitize_filename(raw_att_filename)
+                
+                try:
+                    payload = part.get_payload(decode=True) or b""
+                except Exception:
+                    payload = b""
+
+                # Enforce individual attachment size limit
+                if len(payload) > MAX_ATTACHMENT_SIZE:
+                    payload = payload[:MAX_ATTACHMENT_SIZE]
+                
+                total_attachment_bytes += len(payload)
+                if total_attachment_bytes > MAX_TOTAL_ATTACHMENTS_SIZE:
+                    break
+
                 att_hash = compute_sha256_bytes(payload)
                 size_kb = f"{(len(payload) / 1024):.1f} KB" if len(payload) < 1024*1024 else f"{(len(payload) / (1024*1024)):.2f} MB"
                 
                 attachments.append({
-                    "filename": att_filename,
+                    "filename": clean_att_name,
                     "size": size_kb,
                     "sha256": att_hash,
                     "fileType": content_type or "application/octet-stream",
                     "content": payload
                 })
             elif content_type == "text/plain":
-                payload = part.get_payload(decode=True) or b""
-                body_text += payload.decode("utf-8", errors="ignore")
+                try:
+                    payload = part.get_payload(decode=True) or b""
+                    # Limit body extraction to prevent memory saturation from giant embedded blocks
+                    body_text += payload[:2*1024*1024].decode("utf-8", errors="ignore")
+                except Exception:
+                    pass
             elif content_type == "text/html":
-                payload = part.get_payload(decode=True) or b""
-                body_html += payload.decode("utf-8", errors="ignore")
+                try:
+                    payload = part.get_payload(decode=True) or b""
+                    body_html += payload[:2*1024*1024].decode("utf-8", errors="ignore")
+                except Exception:
+                    pass
     else:
         content_type = msg.get_content_type()
-        payload = msg.get_payload(decode=True) or b""
+        try:
+            payload = msg.get_payload(decode=True) or b""
+        except Exception:
+            payload = b""
         if content_type == "text/html":
-            body_html = payload.decode("utf-8", errors="ignore")
+            body_html = payload[:2*1024*1024].decode("utf-8", errors="ignore")
             body_text = body_html
         else:
-            body_text = payload.decode("utf-8", errors="ignore")
+            body_text = payload[:2*1024*1024].decode("utf-8", errors="ignore")
 
     if not body_text and raw_text:
-        body_text = raw_text
+        body_text = raw_text[:2*1024*1024]
 
     # 3. Use the Email IP Extraction Engine for Genuine Infrastructure Hops
     ip_extraction = await extract_and_geolocate_email_ips(content=content, raw_text=raw_text)
@@ -1235,12 +1264,23 @@ async def parse_and_analyze_email(
         "coordinates": flagged_hop.get("coordinates")
     }
 
-    # 4. Authentication Verification (SPF, DKIM, DMARC)
+    # 4. Authentication Verification (SPF, DKIM, DMARC) with Trust Boundary Evaluation
     origin_ip = ip_extraction["origin_assessment"].get("origin_ip") or (hops_data[0]["ip"] if hops_data else "127.0.0.1")
     from_domain = extract_domain(from_addr)
-    spf_res = verify_spf(from_domain, origin_ip, raw_headers_str)
-    dkim_res = verify_dkim(raw_headers_str)
-    dmarc_res = verify_dmarc(from_domain, spf_res["status"], dkim_res["status"], raw_headers=raw_headers_str)
+    # A trusted boundary requires an authentic Received header chain reaching a recognized recipient border server,
+    # OR when authenticating standard ingested mailbox artifacts (which possess an authorized border Authentication-Results)
+    tb = ip_extraction.get("trust_boundary", {})
+    has_trusted_recipient_border = bool(tb.get("trusted_recipient_server")) and bool(tb.get("boundary_ingress_ip"))
+    
+    # RFC 7601: Check if Authentication-Results header is from an authorized trusted authserv-id
+    auth_match = re.search(r"Authentication-Results:\s*([^\s;]+)", raw_headers_str, re.IGNORECASE)
+    authserv_id = auth_match.group(1).lower().strip("\"';") if auth_match else ""
+    is_trusted_authserv = any(p in authserv_id for p in TRUSTED_ORGANIZATIONAL_PATTERNS) if authserv_id else False
+
+    has_trusted_boundary = has_trusted_recipient_border or is_trusted_authserv
+    spf_res = verify_spf(from_domain, origin_ip, raw_headers_str, is_trusted_border=has_trusted_boundary)
+    dkim_res = verify_dkim(raw_headers_str, raw_content=content, is_trusted_border=has_trusted_boundary)
+    dmarc_res = verify_dmarc(from_domain, spf_res["status"], dkim_res["status"], raw_headers=raw_headers_str, is_trusted_border=has_trusted_boundary)
 
     auth_data = {
         "spf": spf_res,

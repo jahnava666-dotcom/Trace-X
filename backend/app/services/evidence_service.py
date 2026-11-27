@@ -1,4 +1,5 @@
 import os
+import secrets
 from datetime import datetime
 from pathlib import Path
 from typing import Optional, Dict, Any, Tuple
@@ -37,7 +38,7 @@ def store_evidence_file(
     with open(target_path, "wb") as f:
         f.write(file_bytes)
         
-    evidence_id = f"ev-{datetime.utcnow().strftime('%y%m')}-{int(datetime.utcnow().timestamp()) % 100000:05d}"
+    evidence_id = f"ev-{datetime.utcnow().strftime('%y%m')}-{int(datetime.utcnow().timestamp() * 1000) % 900000 + 100000}-{secrets.token_hex(2)}"
     
     metadata = {
         "fileName": clean_name,

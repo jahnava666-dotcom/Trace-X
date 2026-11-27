@@ -1,5 +1,6 @@
 import json
-from datetime import datetime
+import secrets
+from datetime import datetime, timezone
 from typing import Dict, Any, Optional
 from sqlalchemy.orm import Session
 from ..models.report import ReportModel
@@ -19,7 +20,8 @@ def generate_case_report(
     case_id = case_data.get("caseId", "CASE-UNKNOWN")
     verdict = case_data.get("verdict", "Suspicious")
     risk_score = case_data.get("riskScore", 50)
-    report_id = f"REP-{datetime.utcnow().year}-{int(datetime.utcnow().timestamp()) % 9000 + 1000}"
+    now_utc = datetime.now(timezone.utc)
+    report_id = f"REP-{now_utc.year}-{int(now_utc.timestamp() * 1000) % 900000 + 100000}-{secrets.token_hex(2).upper()}"
     title = f"Forensic Dossier: {case_id}"
 
     # Build Content based on format

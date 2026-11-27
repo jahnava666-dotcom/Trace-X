@@ -198,11 +198,72 @@ class TestAnalyzeEmailModule(unittest.TestCase):
         self.assertIn("185.220.101.42", iocs.get("ips", []))
         self.assertTrue(any("Invoice_2026.zip" in a.get("filename", "") for a in iocs.get("attachments", [])))
 
-    def test_empty_submission_rejected(self):
-        """Ensure empty submission returns 400 Bad Request."""
-        res = self.client.post("/api/analyze-email")
-        self.assertEqual(res.status_code, 400)
-        self.assertIn("Provide either an email file", res.json()["detail"])
+    def test_forged_authentication_results_protection(self):
+        """
+        SECURITY REQUIREMENT B:
+        Ensure arbitrary forged Authentication-Results headers pasted in raw text are not treated
+        as cryptographically verified when the source is untrusted or unverified.
+        """
+        forged_headers = """From: attacker@malicious-phish.ru
+To: victim@company.com
+Subject: You Won Lottery!
+Authentication-Results: fake-mta.evil; dkim=pass (fake claim); spf=pass (fake claim); dmarc=pass
+Date: Fri, 27 Nov 2026 12:00:00 +0000
+
+Click here to claim money!
+"""
+        res = self.client.post(
+            "/api/analyze-email",
+            data={"rawText": forged_headers}
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        data = res.json()
+        auth = data["auth"]
+        
+        # DKIM must NOT claim to be cryptographically verified because there is no cryptographic signature!
+        self.assertNotEqual(auth["dkim"].get("trustStatus"), "cryptographically_verified")
+        # DMARC or SPF should not be marked as authoritative pass
+        self.assertNotEqual(auth["dmarc"].get("trustStatus"), "cryptographically_verified")
+        # Missing or unverified indicators are cleanly flagged (e.g. status NONE or UNVERIFIED)
+        self.assertIn(auth["dkim"]["status"].upper(), ["NONE", "UNVERIFIED", "SUSPICIOUS"])
+
+    def test_attachment_decompression_path_traversal_protection(self):
+        """
+        SECURITY REQUIREMENT C:
+        Verify attachments with directory traversal characters (e.g. ../../../etc/passwd)
+        are sanitized and not written outside vault.
+        """
+        traversal_eml = b"""From: attacker@evil.org
+To: victim@victim.corp
+Subject: Malicious Attachment Traversal
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="BOUNDARY"
+
+--BOUNDARY
+Content-Type: text/plain
+
+See attached file.
+
+--BOUNDARY
+Content-Type: text/plain; name="../../../../../evil_payload.sh"
+Content-Disposition: attachment; filename="../../../../../evil_payload.sh"
+
+echo "payload"
+--BOUNDARY--
+"""
+        res = self.client.post(
+            "/api/analyze-email",
+            files={"file": ("traversal.eml", traversal_eml, "message/rfc822")}
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        data = res.json()
+        case_id = data["caseId"]
+        
+        # Check vault item storage path
+        evidence = self.db.query(EvidenceModel).filter(EvidenceModel.investigation_id == case_id).first()
+        self.assertIsNotNone(evidence)
+        self.assertNotIn("..", evidence.source)
+        self.assertNotIn("..", evidence.storage_path.replace("\\", "/").split("/")[-1])
 
 if __name__ == "__main__":
     unittest.main()

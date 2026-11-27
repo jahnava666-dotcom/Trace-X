@@ -512,6 +512,12 @@ class TestGmailIntegration(unittest.TestCase):
         import httpx
 
         test_user = "audit-analyst@cyber-tracex.org"
+        # Clean up any leftover test messages for this user/id
+        self.db.query(GmailSyncedMessageModel).filter(
+            GmailSyncedMessageModel.gmail_message_id.in_(["msg_inbox_01", "msg_spam_02", "msg_trash_03"])
+        ).delete(synchronize_session=False)
+        self.db.commit()
+
         account = GmailAccountModel(
             user_id=test_user,
             email=test_user,
@@ -589,9 +595,18 @@ class TestGmailIntegration(unittest.TestCase):
             self.assertEqual(sync_res["messages_imported"], 3)
 
             # Verify Database State
-            inbox_item = self.db.query(GmailSyncedMessageModel).filter(GmailSyncedMessageModel.gmail_message_id == "msg_inbox_01").first()
-            spam_item = self.db.query(GmailSyncedMessageModel).filter(GmailSyncedMessageModel.gmail_message_id == "msg_spam_02").first()
-            trash_item = self.db.query(GmailSyncedMessageModel).filter(GmailSyncedMessageModel.gmail_message_id == "msg_trash_03").first()
+            inbox_item = self.db.query(GmailSyncedMessageModel).filter(
+                GmailSyncedMessageModel.account_id == account.id,
+                GmailSyncedMessageModel.gmail_message_id == "msg_inbox_01"
+            ).first()
+            spam_item = self.db.query(GmailSyncedMessageModel).filter(
+                GmailSyncedMessageModel.account_id == account.id,
+                GmailSyncedMessageModel.gmail_message_id == "msg_spam_02"
+            ).first()
+            trash_item = self.db.query(GmailSyncedMessageModel).filter(
+                GmailSyncedMessageModel.account_id == account.id,
+                GmailSyncedMessageModel.gmail_message_id == "msg_trash_03"
+            ).first()
 
             self.assertIsNotNone(inbox_item)
             self.assertTrue(inbox_item.is_inbox)
