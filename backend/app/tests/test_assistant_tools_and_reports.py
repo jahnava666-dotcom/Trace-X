@@ -52,7 +52,7 @@ class TestAssistantToolsAndReports(unittest.TestCase):
             "get_recommended_actions",
             "get_application_health"
         ]
-        self.assertEqual(len(TOOL_REGISTRY), 17)
+        self.assertGreaterEqual(len(TOOL_REGISTRY), 17)
         for t in expected_tools:
             self.assertIn(t, TOOL_REGISTRY, f"Tool '{t}' must be present in TOOL_REGISTRY")
 

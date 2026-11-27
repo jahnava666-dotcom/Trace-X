@@ -327,7 +327,8 @@ def generate_case_report(
     title = f"Forensic Dossier: {case_id}"
 
     # Build Content based on format
-    if report_format == "STIX 2.1":
+    if report_format in ("STIX", "STIX 2.1"):
+        report_format = "STIX 2.1"
         # Cyber Threat Intelligence STIX 2.1 Bundle
         iocs = case_data.get("iocs", {})
         indicators = []

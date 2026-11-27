@@ -10,6 +10,7 @@ import httpx
 from ..core.config import settings
 from ..core.security import GEOLOCATION_DISCLAIMER, FORENSIC_INTEGRITY_DISCLAIMER
 from ..db.session import SessionLocal
+from ..models.gmail import GmailSyncedMessageModel, GmailAccountModel
 from .assistant_tools import (
     TOOL_REGISTRY,
     execute_assistant_tool,
@@ -20,7 +21,14 @@ from .assistant_tools import (
     get_sync_status,
     get_evidence_records,
     list_forensic_reports,
-    get_geolocation_details
+    get_geolocation_details,
+    get_latest_investigation,
+    get_highest_risk_emails,
+    filter_emails_by_dmarc_failure,
+    filter_emails_by_attachments,
+    filter_emails_by_native_location,
+    search_gmail_messages,
+    generate_forensic_report
 )
 
 try:
@@ -1208,14 +1216,25 @@ def handle_assistant_tool_query(
     if not db:
         return None
 
+    def _get_status(obj, key):
+        if not isinstance(obj, dict):
+            return "PASS"
+        val = obj.get(key, {})
+        if isinstance(val, dict):
+            return str(val.get("status") or val.get("label") or "pass").upper()
+        return str(val or "pass").upper()
+
+    # Active Case Data from context if present
+    active_case = context.get("case_data") if (context and isinstance(context, dict)) else None
+
     # 1. Genuine Emails Query (Mandatory Acceptance Scenario)
     is_genuine_query = (
-        ("genuine" in normalized and any(w in normalized for w in ["email", "emails", "mail", "messages", "give", "show", "list", "only", "filter", "get"])) or
+        ("genuine" in normalized and any(w in normalized for w in ["email", "emails", "mail", "messages", "give", "show", "list", "only", "filter", "get", "summarize", "all"])) or
         "genuine emails" in normalized or
         "only the genuine" in normalized or
         "only genuine" in normalized or
-        ("safe" in normalized and any(w in normalized for w in ["give", "show", "list", "filter", "only", "get"]) and "email" in normalized) or
-        ("clean" in normalized and any(w in normalized for w in ["give", "show", "list", "filter", "only", "get"]) and "email" in normalized)
+        ("safe" in normalized and any(w in normalized for w in ["give", "show", "list", "filter", "only", "get", "summarize"]) and "email" in normalized) or
+        ("clean" in normalized and any(w in normalized for w in ["give", "show", "list", "filter", "only", "get", "summarize"]) and "email" in normalized)
     )
     if is_genuine_query:
         msgs = filter_gmail_messages(db, user_id=user_id, folder="genuine")
@@ -1225,21 +1244,16 @@ def handle_assistant_tool_query(
         if msgs:
             blocks = []
             actions = []
+            is_summarize = "summarize" in normalized or "summary" in normalized
             for i, m in enumerate(msgs[:5], 1):
                 cid = m.get("caseId") or f"MSG-{m.get('id', '')[:8]}"
                 auth_s = m.get("authSummary") or {}
-                
-                def _get_status(obj, key):
-                    if not isinstance(obj, dict):
-                        return "PASS"
-                    val = obj.get(key, {})
-                    if isinstance(val, dict):
-                        return str(val.get("status") or val.get("label") or "pass").upper()
-                    return str(val or "pass").upper()
-
                 spf_s = _get_status(auth_s, "spf")
                 dkim_s = _get_status(auth_s, "dkim")
                 dmarc_s = _get_status(auth_s, "dmarc")
+
+                snippet_text = m.get("snippet") or m.get("bodyPlain") or "No text content recorded."
+                summary_line = f"\n- **Content Summary:** \"{snippet_text.strip()}\"" if is_summarize else ""
 
                 blk = (
                     f"#### {i}. Case Reference: [{cid}](/investigations?caseId={cid})\n"
@@ -1254,6 +1268,7 @@ def handle_assistant_tool_query(
                     f"  - **DMARC:** {dmarc_s} (Domain alignment and policy checks passed)\n"
                     f"- **Native Location:** Gmail `INBOX`\n"
                     f"- **Classification Details:** Passing cryptographic authentication, verified mail relay infrastructure, zero deceptive domains, and zero payload threats."
+                    f"{summary_line}"
                 )
                 blocks.append(blk)
                 if i == 1 and m.get("caseId"):
@@ -1313,17 +1328,99 @@ def handle_assistant_tool_query(
                 ]
             }
 
-    # 2. Spam Emails Query
+    # 2. Highest Risk Emails Query
+    if any(k in normalized for k in ["highest risk", "highest threat", "top risk", "highest-risk", "most dangerous", "show my highest-risk"]):
+        high_msgs = get_highest_risk_emails(db, limit=5)
+        ans = f"### TRACE-X Triage — Highest Risk Emails\n\nRetrieved top **{len(high_msgs)} high-risk emails** ordered by threat risk score:\n\n"
+        for i, m in enumerate(high_msgs, 1):
+            cid = m.get("caseId") or f"MSG-{m.get('id', '')[:8]}"
+            ans += (
+                f"**{i}. [{cid}](/investigations?caseId={cid})** — `{m.get('subject', 'N/A')}`\n"
+                f"- **Sender:** `{m.get('sender', 'N/A')}`\n"
+                f"- **Risk Score:** **{m.get('riskScore', 0)}/100** ({m.get('verdict', 'Critical Threat')})\n"
+                f"- **Verdict / Reason:** {m.get('classificationReason') or 'Multiple anomalous threat heuristics detected.'}\n\n"
+            )
+        return {
+            "answer": ans,
+            "response": ans,
+            "intent": "threat_detection",
+            "topic": "highest_risk_emails",
+            "confidence": 0.99,
+            "mode": "assistant_tool",
+            "tool_used": "get_highest_risk_emails",
+            "tool_data": {"count": len(high_msgs)},
+            "sources": ["TRACE-X Synced Mailbox DB"],
+            "actions": [
+                {"label": "View Critical Cases", "action": "navigate_cases"},
+                {"label": "Open Spam Folder", "action": "navigate_mailbox_spam"}
+            ],
+            "suggested_questions": ["Show genuine emails", "What are the recommended actions?", "Show dashboard statistics"]
+        }
+
+    # Native Gmail Spam / Trash Location Counts (Priority before general spam search)
+    if any(k in normalized for k in ["how many emails are in gmail spam", "emails in spam", "gmail spam count", "in gmail spam", "spam count", "how many spam"]):
+        spam_loc = filter_emails_by_native_location(db, location="spam", limit=5)
+        total_loc = db.query(GmailSyncedMessageModel).filter(GmailSyncedMessageModel.is_spam == True).count()
+        ans = (
+            f"### TRACE-X Native Mailbox Location — Gmail Spam\n\n"
+            f"There are currently **{total_loc} email(s)** synchronized from the native Gmail **Spam** folder.\n\n"
+        )
+        for i, m in enumerate(spam_loc, 1):
+            cid = m.get("caseId") or f"MSG-{m.get('id', '')[:8]}"
+            ans += f"**{i}. [{cid}](/investigations?caseId={cid})** — `{m.get('subject', 'N/A')}`\n- Sender: `{m.get('sender', 'N/A')}`\n- Risk Score: **{m.get('riskScore', 0)}/100**\n\n"
+        return {
+            "answer": ans,
+            "response": ans,
+            "intent": "app_usage",
+            "topic": "gmail_spam_location",
+            "confidence": 0.99,
+            "mode": "assistant_tool",
+            "provider": "TRACE-X Local Cyber-Forensic Knowledge Base",
+            "tool_used": "filter_emails_by_native_location",
+            "tool_data": {"count": total_loc, "location": "spam"},
+            "sources": ["Gmail Synced Mailbox"],
+            "actions": [{"label": "Open Spam Folder", "action": "navigate_mailbox_spam"}],
+            "suggested_questions": ["Show me emails in Trash", "Give me only the genuine emails", "Sync status"]
+        }
+
+    if any(k in normalized for k in ["emails in trash", "show me emails in trash", "gmail trash", "in trash", "trash count", "how many trash"]):
+        trash_loc = filter_emails_by_native_location(db, location="trash", limit=5)
+        total_trash = db.query(GmailSyncedMessageModel).filter(GmailSyncedMessageModel.is_trash == True).count()
+        ans = (
+            f"### TRACE-X Native Mailbox Location — Gmail Trash\n\n"
+            f"There are currently **{total_trash} email(s)** synchronized from the native Gmail **Trash** folder.\n"
+        )
+        if total_trash == 0:
+            ans += "Your Gmail Trash folder currently has 0 synchronized deleted messages.\n"
+        return {
+            "answer": ans,
+            "response": ans,
+            "intent": "app_usage",
+            "topic": "gmail_trash_location",
+            "confidence": 0.99,
+            "mode": "assistant_tool",
+            "provider": "TRACE-X Local Cyber-Forensic Knowledge Base",
+            "tool_used": "filter_emails_by_native_location",
+            "tool_data": {"count": total_trash, "location": "trash"},
+            "sources": ["Gmail Synced Mailbox"],
+            "actions": [{"label": "Open Trash Folder", "action": "navigate_mailbox"}],
+            "suggested_questions": ["How many emails are in Gmail Spam?", "Give me only the genuine emails", "Sync status"]
+        }
+
+    # 3. Phishing / Spam Emails Query
     is_spam_query = (
-        ("spam" in normalized and any(w in normalized for w in ["email", "emails", "mail", "messages", "give", "show", "list", "only", "filter", "get"])) or
-        "spam emails" in normalized
+        not any(k in normalized for k in ["how many", "count", "trash"]) and (
+            ("spam" in normalized and any(w in normalized for w in ["email", "emails", "mail", "messages", "give", "show", "list", "only", "filter", "get"])) or
+            "spam emails" in normalized or
+            ("phishing" in normalized and any(w in normalized for w in ["show", "list", "give", "emails", "messages", "all"]))
+        )
     )
     if is_spam_query:
         msgs = filter_gmail_messages(db, user_id=user_id, folder="spam")
         if not msgs and user_id != "analyst-default":
             msgs = filter_gmail_messages(db, user_id="analyst-default", folder="spam")
 
-        ans = f"### TRACE-X Mailbox Triage — Spam & Phishing Emails\n\nI identified **{len(msgs)} email(s)** classified as Spam/Malicious in the database:\n\n"
+        ans = f"### TRACE-X Mailbox Triage — Spam & Phishing Emails\n\nI identified **{len(msgs)} email(s)** classified as Spam/Phishing in the database:\n\n"
         for i, m in enumerate(msgs[:5], 1):
             cid = m.get("caseId") or f"MSG-{m.get('id', '')[:8]}"
             ans += f"**{i}. [{cid}](/investigations?caseId={cid})** — `{m.get('subject', 'N/A')}`\n- Sender: `{m.get('sender', 'N/A')}`\n- Risk Score: **{m.get('riskScore', 0)}/100** ({m.get('verdict', 'Spam')})\n\n"
@@ -1342,17 +1439,18 @@ def handle_assistant_tool_query(
             "suggested_questions": ["Why was this marked as spam?", "Show genuine emails", "What is DMARC?"]
         }
 
-    # 3. Review Emails Query
+    # 4. Review / Suspicious Emails Query
     is_review_query = (
         ("review" in normalized and any(w in normalized for w in ["email", "emails", "mail", "messages", "give", "show", "list", "pending", "unreviewed", "triage"])) or
-        "pending emails" in normalized or "unreviewed emails" in normalized
+        "pending emails" in normalized or "unreviewed emails" in normalized or
+        ("suspicious" in normalized and any(w in normalized for w in ["email", "emails", "today s", "todays", "show", "summarize", "list"]))
     )
     if is_review_query:
         msgs = filter_gmail_messages(db, user_id=user_id, folder="review")
         if not msgs and user_id != "analyst-default":
             msgs = filter_gmail_messages(db, user_id="analyst-default", folder="review")
 
-        ans = f"### TRACE-X Mailbox Triage — Review Required\n\nI identified **{len(msgs)} email(s)** pending analyst triage:\n\n"
+        ans = f"### TRACE-X Mailbox Triage — Suspicious / Review Required\n\nI identified **{len(msgs)} email(s)** pending analyst triage:\n\n"
         for i, m in enumerate(msgs[:5], 1):
             cid = m.get("caseId") or f"MSG-{m.get('id', '')[:8]}"
             ans += f"**{i}. [{cid}](/investigations?caseId={cid})** — `{m.get('subject', 'N/A')}`\n- Sender: `{m.get('sender', 'N/A')}`\n- Risk Score: **{m.get('riskScore', 0)}/100**\n\n"
@@ -1371,7 +1469,258 @@ def handle_assistant_tool_query(
             "suggested_questions": ["Show genuine emails", "How do I triage a case?", "Explain the risk score"]
         }
 
-    # 4. Dashboard Statistics
+    # 5. DMARC Failure Query (Only for retrieving/filtering emails, NOT general conceptual questions)
+    is_dmarc_email_filter = (
+        "dmarc" in normalized and
+        any(w in normalized for w in ["fail", "failed", "failure", "broken", "reject"]) and
+        any(w in normalized for w in ["which", "show", "list", "find", "get", "give", "emails", "messages", "filter"]) and
+        not any(w in normalized for w in ["what does", "what is", "mean", "explain what"])
+    )
+    if is_dmarc_email_filter:
+        dmarc_fails = filter_emails_by_dmarc_failure(db, limit=5)
+        ans = f"### TRACE-X Authentication Telemetry — DMARC Failures\n\nRetrieved **{len(dmarc_fails)} email(s)** where DMARC evaluation failed:\n\n"
+        for i, m in enumerate(dmarc_fails, 1):
+            cid = m.get("caseId") or f"MSG-{m.get('id', '')[:8]}"
+            ans += f"**{i}. [{cid}](/investigations?caseId={cid})** — `{m.get('subject', 'N/A')}`\n- Sender: `{m.get('sender', 'N/A')}`\n- Threat Score: **{m.get('riskScore', 0)}/100**\n\n"
+        if not dmarc_fails:
+            ans += "No emails in the synced database currently exhibit severe DMARC rejection status.\n"
+        return {
+            "answer": ans,
+            "response": ans,
+            "intent": "threat_detection",
+            "topic": "dmarc_failures_retrieval",
+            "confidence": 0.99,
+            "mode": "assistant_tool",
+            "provider": "TRACE-X Local Cyber-Forensic Knowledge Base",
+            "tool_used": "filter_emails_by_dmarc_failure",
+            "tool_data": {"count": len(dmarc_fails)},
+            "sources": ["RFC 7489 Authentication Engine", "TRACE-X Synced Mailbox DB"],
+            "actions": [{"label": "Open Mailbox", "action": "navigate_mailbox"}],
+            "suggested_questions": ["What is DMARC failure?", "What is the difference between SPF and DKIM?", "Show genuine emails"]
+        }
+
+    # 6. Emails Containing Attachments Query
+    if ("attachment" in normalized or "attachments" in normalized) and any(w in normalized for w in ["find", "show", "list", "which", "suspicious", "files", "contain"]):
+        att_msgs = filter_emails_by_attachments(db, limit=5)
+        ans = f"### TRACE-X Artifact Triage — Emails with Attachments\n\nFound **{len(att_msgs)} email(s)** containing attached files or archives:\n\n"
+        for i, m in enumerate(att_msgs, 1):
+            cid = m.get("caseId") or f"MSG-{m.get('id', '')[:8]}"
+            atts = m.get("attachments_json") or []
+            att_names = ", ".join([a.get("filename", "file") for a in atts[:3]]) if isinstance(atts, list) else "1 file"
+            ans += f"**{i}. [{cid}](/investigations?caseId={cid})** — `{m.get('subject', 'N/A')}`\n- Sender: `{m.get('sender', 'N/A')}`\n- Attachments: `{att_names}`\n- Risk Score: **{m.get('riskScore', 0)}/100**\n\n"
+        if not att_msgs:
+            ans += "No synced messages currently have recorded suspicious file attachments in the database.\n"
+        return {
+            "answer": ans,
+            "response": ans,
+            "intent": "threat_detection",
+            "topic": "attachment_emails_retrieval",
+            "confidence": 0.99,
+            "mode": "assistant_tool",
+            "tool_used": "filter_emails_by_attachments",
+            "tool_data": {"count": len(att_msgs)},
+            "sources": ["TRACE-X Evidence Vault", "TRACE-X Synced Mailbox DB"],
+            "actions": [{"label": "Open Evidence Vault", "action": "navigate_evidence"}],
+            "suggested_questions": ["What is SHA-256?", "Show genuine emails", "Show dashboard statistics"]
+        }
+
+    # 8. Emails From a Specific Sender Query
+    sender_match = re.search(r"(?:emails?|messages?)\s+from\s+([A-Za-z0-9@._\-\s]+)", raw_message, re.IGNORECASE)
+    if sender_match and not any(k in normalized for k in ["how do i", "what is"]):
+        raw_sender = sender_match.group(1).strip()
+        # Clean common trailing stop words
+        for stop_w in ["and summarize", "please", "and show", "in my mailbox", "in gmail"]:
+            if raw_sender.lower().endswith(stop_w):
+                raw_sender = raw_sender[:-len(stop_w)].strip()
+        if len(raw_sender) >= 2:
+            sender_msgs = search_gmail_messages(db, user_id=user_id, query=raw_sender, limit=5)
+            ans = f"### TRACE-X Sender Search — '{raw_sender}'\n\nFound **{len(sender_msgs)} email(s)** matching sender query:\n\n"
+            for i, m in enumerate(sender_msgs, 1):
+                cid = m.get("caseId") or f"MSG-{m.get('id', '')[:8]}"
+                ans += (
+                    f"**{i}. [{cid}](/investigations?caseId={cid})** — `{m.get('subject', 'N/A')}`\n"
+                    f"- **Sender:** `{m.get('sender', 'N/A')}`\n"
+                    f"- **Date:** {m.get('date', 'Recent')} | **Verdict:** {m.get('verdict', 'Unknown')} ({m.get('riskScore', 0)}/100)\n\n"
+                )
+            if not sender_msgs:
+                ans += f"No synchronized emails found from sender '{raw_sender}'.\n"
+            return {
+                "answer": ans,
+                "response": ans,
+                "intent": "threat_detection",
+                "topic": "sender_search",
+                "confidence": 0.99,
+                "mode": "assistant_tool",
+                "tool_used": "search_gmail_messages",
+                "tool_data": {"sender": raw_sender, "count": len(sender_msgs)},
+                "sources": ["TRACE-X Synced Mailbox DB"],
+                "actions": [{"label": "Open Mailbox", "action": "navigate_mailbox"}],
+                "suggested_questions": ["Give me only the genuine emails", "Show my highest-risk emails"]
+            }
+
+    # 9. Latest Investigation Summary Query
+    if any(k in normalized for k in ["summarize the latest investigation", "latest investigation", "latest case", "recent investigation", "summarize latest case"]):
+        target_case = active_case or get_latest_investigation(db)
+        if target_case:
+            cid = target_case.get("caseId", "CASE-UNKNOWN")
+            auth_info = target_case.get("auth", {})
+            infra = target_case.get("primaryInfrastructure", {})
+            ans = (
+                f"### Executive Summary: Latest Investigation [{cid}](/investigations?caseId={cid})\n\n"
+                f"- **Subject:** {target_case.get('subject', 'N/A')}\n"
+                f"- **From Header:** `{target_case.get('from', 'N/A')}`\n"
+                f"- **Threat Verdict:** **{target_case.get('verdict', 'Suspicious')}** (Risk Score: **{target_case.get('riskScore', 0)}/100**)\n"
+                f"- **Originating Infrastructure:** `{infra.get('ip', 'N/A')}` ({infra.get('city', '')}, {infra.get('country', 'N/A')})\n"
+                f"- **ISP / ASN:** {infra.get('isp', 'N/A')} ({infra.get('asn', 'N/A')})\n"
+                f"- **Authentication Breakdown:**\n"
+                f"  - SPF: {_get_status(auth_info, 'spf')} | DKIM: {_get_status(auth_info, 'dkim')} | DMARC: {_get_status(auth_info, 'dmarc')}\n\n"
+                f"**Narrative Assessment:**\n{target_case.get('summary', 'No summary recorded.')}\n"
+            )
+            return {
+                "answer": ans,
+                "response": ans,
+                "intent": "forensics_evidence",
+                "topic": "latest_investigation_summary",
+                "confidence": 0.99,
+                "mode": "assistant_tool",
+                "tool_used": "get_latest_investigation",
+                "tool_data": {"caseId": cid},
+                "sources": [f"Investigation Case {cid}"],
+                "actions": [
+                    {"label": f"View Case {cid}", "action": "navigate_case", "caseId": cid},
+                    {"label": "Download Report", "action": "generate_report", "caseId": cid}
+                ],
+                "suggested_questions": ["What IP addresses were extracted?", "Where is the infrastructure associated?", "What are the recommended actions?"]
+            }
+
+    # 10. Extracted IP Addresses for Active/Latest Email
+    if any(k in normalized for k in ["which ip addresses were extracted", "what ip addresses were extracted", "which ip", "extracted ips", "extracted ip addresses", "what ips were extracted"]):
+        target_case = active_case or get_latest_investigation(db)
+        if target_case:
+            cid = target_case.get("caseId", "CASE-UNKNOWN")
+            hops = target_case.get("infrastructureHops") or []
+            ans = f"### Extracted IP Addresses & Hops: [{cid}](/investigations?caseId={cid})\n\n"
+            if hops:
+                ans += f"Identified **{len(hops)} network routing hops** across Received headers:\n\n"
+                for h in hops:
+                    ans += f"- **Hop {h.get('hop', h.get('hop_number', 1))}:** `{h.get('ip', 'N/A')}` ({h.get('city', '')}, {h.get('country', 'N/A')}) — ISP: `{h.get('isp', 'N/A')}` | Role: `{h.get('role', 'relay')}`\n"
+            else:
+                p_ip = target_case.get("primaryInfrastructure", {}).get("ip")
+                ans += f"Observed infrastructure IP: `{p_ip}`\n"
+            ans += "\n*Forensic Boundary Note:* Private (RFC 1918) and non-routable transit hops are isolated from external GeoIP lookups."
+            return {
+                "answer": ans,
+                "response": ans,
+                "intent": "infrastructure_intelligence",
+                "topic": "extracted_ips_inquiry",
+                "confidence": 0.99,
+                "mode": "assistant_tool",
+                "tool_used": "get_ip_candidates",
+                "tool_data": {"caseId": cid},
+                "sources": [f"Investigation {cid}"],
+                "actions": [{"label": "View Infrastructure Map", "action": "navigate_case", "caseId": cid}],
+                "suggested_questions": ["Where is the infrastructure associated?", "Why was this email classified as a threat?", "Download Report"]
+            }
+
+    # 11. Infrastructure & Geolocation Associated with Email
+    if any(k in normalized for k in ["where is the infrastructure", "infrastructure associated", "explain the ip geolocation", "geolocation associated"]):
+        target_case = active_case or get_latest_investigation(db)
+        if target_case:
+            cid = target_case.get("caseId", "CASE-UNKNOWN")
+            infra = target_case.get("primaryInfrastructure", {})
+            ans = (
+                f"### Infrastructure Geolocation: [{cid}](/investigations?caseId={cid})\n\n"
+                f"- **Observed IP Address:** `{infra.get('ip', 'N/A')}`\n"
+                f"- **Geographic Location:** {infra.get('city', 'Unknown City')}, {infra.get('country', 'Unknown Country')}\n"
+                f"- **Autonomous System (ASN):** {infra.get('asn', 'N/A')}\n"
+                f"- **ISP / Hosting Provider:** {infra.get('isp', 'N/A')}\n"
+                f"- **Reverse DNS (PTR):** `{infra.get('reverseDns', 'N/A')}`\n"
+                f"- **Infrastructure Classification:** {infra.get('hosting', 'Cloud Mail Server')}\n\n"
+                f"*{GEOLOCATION_DISCLAIMER}*"
+            )
+            return {
+                "answer": ans,
+                "response": ans,
+                "intent": "infrastructure_intelligence",
+                "topic": "infrastructure_geolocation",
+                "confidence": 0.99,
+                "mode": "assistant_tool",
+                "tool_used": "get_geolocation_details",
+                "tool_data": {"ip": infra.get("ip")},
+                "sources": ["TRACE-X GeoIP Intelligence"],
+                "actions": [{"label": "Open Leaflet Map", "action": "navigate_case", "caseId": cid}],
+                "suggested_questions": ["What is ASN?", "Which IP addresses were extracted?", "Download Report"]
+            }
+
+    # 12. Generate Forensic Report Request
+    if any(k in normalized for k in ["generate a forensic report for this case", "generate a forensic report", "generate report for this case", "create a forensic report"]):
+        target_case = active_case or get_latest_investigation(db)
+        if target_case:
+            cid = target_case.get("caseId", "CASE-1024")
+            try:
+                rep_dict = generate_forensic_report(db, case_id=cid, report_format="PDF")
+                rep_id = rep_dict.get("reportId")
+                ans = (
+                    f"### Forensic Incident Dossier Generated Successfully\n\n"
+                    f"- **Report Identifier:** `{rep_id}`\n"
+                    f"- **Associated Case:** [{cid}](/investigations?caseId={cid})\n"
+                    f"- **Format:** Authentic Binary PDF Dossier (ReportLab Flowables)\n"
+                    f"- **Threat Assessment:** {rep_dict.get('threatLevel')} ({rep_dict.get('riskScore')}/100)\n"
+                    f"- **Audit Status:** Persisted to database repository and ready for SOC compliance download."
+                )
+                return {
+                    "answer": ans,
+                    "response": ans,
+                    "intent": "app_usage",
+                    "topic": "report_generation_action",
+                    "confidence": 0.99,
+                    "mode": "assistant_tool",
+                    "tool_used": "generate_forensic_report",
+                    "tool_data": {"reportId": rep_id, "caseId": cid},
+                    "sources": ["TRACE-X Forensic Report Generator"],
+                    "actions": [
+                        {"label": f"Download PDF ({rep_id})", "action": "generate_report", "caseId": cid},
+                        {"label": "View Reports Archive", "action": "navigate_reports"}
+                    ],
+                    "suggested_questions": ["Show dashboard statistics", "Give me only the genuine emails", "Show evidence vault"]
+                }
+            except Exception as e:
+                pass
+
+    # 13. Threat Classification Explanation
+    if any(k in normalized for k in ["explain why this email was classified", "why was this email classified", "why is this email a threat", "why threat"]):
+        target_case = active_case or get_latest_investigation(db)
+        if target_case:
+            cid = target_case.get("caseId", "CASE-UNKNOWN")
+            signals = target_case.get("signals") or []
+            auth_info = target_case.get("auth") or {}
+            ans = (
+                f"### Threat Classification Breakdown: [{cid}](/investigations?caseId={cid})\n\n"
+                f"- **Verdict:** **{target_case.get('verdict')}** (Threat Score: **{target_case.get('riskScore')}/100**)\n"
+                f"- **Authentication Signals:** SPF {_get_status(auth_info, 'spf')}, DKIM {_get_status(auth_info, 'dkim')}, DMARC {_get_status(auth_info, 'dmarc')}\n\n"
+                f"**Key Identified Risk Factors:**\n"
+            )
+            for s in signals[:4]:
+                ans += f"- **[{s.get('severity', '').upper()}] {s.get('title')}:** {s.get('explanation')}\n"
+            ans += f"\n**Forensic Summary:**\n{target_case.get('summary', 'Automated heuristic risk calculation.')}"
+            return {
+                "answer": ans,
+                "response": ans,
+                "intent": "threat_detection",
+                "topic": "threat_classification_explanation",
+                "confidence": 0.99,
+                "mode": "assistant_tool",
+                "tool_used": "get_investigation_details",
+                "tool_data": {"caseId": cid},
+                "sources": [f"Investigation Case {cid}"],
+                "actions": [
+                    {"label": f"View Case {cid}", "action": "navigate_case", "caseId": cid},
+                    {"label": "Generate Report", "action": "generate_report", "caseId": cid}
+                ],
+                "suggested_questions": ["What are the recommended actions?", "What IP addresses were extracted?", "Show genuine emails"]
+            }
+
+    # 14. Dashboard Statistics
     if any(k in normalized for k in ["dashboard stat", "dashboard metric", "how many cases", "total cases", "how many critical", "summary of cases", "system stats", "stats for dashboard"]):
         stats = get_dashboard_statistics(db, user_id=user_id)
         ans = (
@@ -1401,7 +1750,7 @@ def handle_assistant_tool_query(
             "suggested_questions": ["Give me only the genuine emails", "What are the recommended actions?", "Show evidence vault"]
         }
 
-    # 5. Case Reference Lookup (e.g. CASE-1024, CASE-2611-8458)
+    # 15. Case Reference Lookup (e.g. CASE-1024, CASE-2611-8458)
     case_match = re.search(r"\b(CASE-\d+[-\w]*)\b", raw_message, re.IGNORECASE)
     if case_match and any(w in normalized for w in ["case", "investigation", "tell me about", "what is", "details for", "summary of", "explain"]):
         case_id = case_match.group(1).upper()
@@ -1418,9 +1767,9 @@ def handle_assistant_tool_query(
                 f"- **Status:** {case_data.get('status', 'Open')}\n"
                 f"- **Assigned Analyst:** {case_data.get('assignedAnalyst', 'SOC Tier 2')}\n\n"
                 f"**Authentication Telemetry:**\n"
-                f"- SPF: {auth_info.get('spf', {}).get('status', 'N/A').upper()} — {auth_info.get('spf', {}).get('summary', '')}\n"
-                f"- DKIM: {auth_info.get('dkim', {}).get('status', 'N/A').upper()} — {auth_info.get('dkim', {}).get('summary', '')}\n"
-                f"- DMARC: {auth_info.get('dmarc', {}).get('status', 'N/A').upper()} — {auth_info.get('dmarc', {}).get('summary', '')}\n\n"
+                f"- SPF: {_get_status(auth_info, 'spf')} — {auth_info.get('spf', {}).get('summary', '')}\n"
+                f"- DKIM: {_get_status(auth_info, 'dkim')} — {auth_info.get('dkim', {}).get('summary', '')}\n"
+                f"- DMARC: {_get_status(auth_info, 'dmarc')} — {auth_info.get('dmarc', {}).get('summary', '')}\n\n"
                 f"**Network Attribution:**\n"
                 f"- Originating IP: `{infra_info.get('ip', 'N/A')}` ({infra_info.get('city', '')}, {infra_info.get('country', 'N/A')})\n"
                 f"- ISP / ASN: {infra_info.get('isp', 'N/A')} ({infra_info.get('asn', 'N/A')})\n\n"
@@ -1443,7 +1792,7 @@ def handle_assistant_tool_query(
                 "suggested_questions": ["What is DMARC failure?", "What are the recommended actions?", "Show evidence vault"]
             }
 
-    # 6. Sync Status
+    # 16. Sync Status
     if any(k in normalized for k in ["sync status", "is gmail synced", "how many emails synced", "sync health", "synchronization status"]):
         sync_info = get_sync_status(db, user_id=user_id)
         ans = (
@@ -1472,7 +1821,7 @@ def handle_assistant_tool_query(
             "suggested_questions": ["Give me only the genuine emails", "Show spam emails", "Show review emails"]
         }
 
-    # 7. Evidence Records
+    # 17. Evidence Records
     if any(k in normalized for k in ["evidence vault", "list evidence", "evidence records", "show evidence", "vault items"]):
         evidence_items = get_evidence_records(db)
         ans = f"### TRACE-X Evidence Vault (Chain of Custody)\n\nRetrieved **{len(evidence_items)} forensic evidence items** secured with cryptographic hashes:\n\n"
@@ -1493,7 +1842,7 @@ def handle_assistant_tool_query(
             "suggested_questions": ["What is SHA-256?", "How do I preserve forensic evidence?", "Verify evidence hash"]
         }
 
-    # 8. Forensic Reports
+    # 18. Forensic Reports
     if any(k in normalized for k in ["list reports", "show reports", "available reports", "forensic reports list"]):
         reports = list_forensic_reports(db)
         ans = f"### TRACE-X Archived Forensic Dossiers\n\nRetrieved **{len(reports)} generated forensic dossiers**:\n\n"
@@ -1562,6 +1911,7 @@ async def process_chat_message(
             )
             if tool_resp:
                 tool_resp["conversation_id"] = conv_id
+                tool_resp.setdefault("provider", "TRACE-X Local Cyber-Forensic Knowledge Base")
                 history.append({"role": "user", "content": message, "timestamp": datetime.now(timezone.utc).isoformat()})
                 history.append({"role": "assistant", "content": tool_resp["answer"], "timestamp": datetime.now(timezone.utc).isoformat(), "mode": "assistant_tool"})
                 if len(history) > 20:

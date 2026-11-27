@@ -349,6 +349,58 @@ def get_application_health(db: Session) -> Dict[str, Any]:
     }
 
 
+# 18. get_latest_investigation
+def get_latest_investigation(db: Session) -> Optional[Dict[str, Any]]:
+    """Retrieve the most recently created investigation case."""
+    case = db.query(CaseModel).order_by(desc(CaseModel.created_at)).first()
+    return case.to_dict() if case else None
+
+
+# 19. get_highest_risk_emails
+def get_highest_risk_emails(db: Session, limit: int = 5) -> List[Dict[str, Any]]:
+    """Retrieve synchronized emails with the highest risk scores."""
+    msgs = db.query(GmailSyncedMessageModel).order_by(desc(GmailSyncedMessageModel.risk_score)).limit(limit).all()
+    return [m.to_dict() for m in msgs]
+
+
+# 20. filter_emails_by_dmarc_failure
+def filter_emails_by_dmarc_failure(db: Session, limit: int = 10) -> List[Dict[str, Any]]:
+    """Retrieve synchronized emails where DMARC evaluation failed or was rejected."""
+    msgs = db.query(GmailSyncedMessageModel).all()
+    fails = []
+    for m in msgs:
+        auth_s = m.auth_summary or {}
+        dmarc = auth_s.get("dmarc", {})
+        status = str(dmarc.get("status") if isinstance(dmarc, dict) else dmarc).lower()
+        if "fail" in status or "reject" in status or "quarantine" in status:
+            fails.append(m.to_dict())
+            if len(fails) >= limit:
+                break
+    return fails
+
+
+# 21. filter_emails_by_attachments
+def filter_emails_by_attachments(db: Session, limit: int = 10) -> List[Dict[str, Any]]:
+    """Retrieve synchronized emails containing attached files or archives."""
+    msgs = db.query(GmailSyncedMessageModel).all()
+    with_att = [m.to_dict() for m in msgs if m.attachments_json and len(m.attachments_json) > 0]
+    return with_att[:limit]
+
+
+# 22. filter_emails_by_native_location
+def filter_emails_by_native_location(db: Session, location: str = "spam", limit: int = 10) -> List[Dict[str, Any]]:
+    """Retrieve synchronized emails filtered by native Gmail location (inbox, spam, trash)."""
+    q = db.query(GmailSyncedMessageModel)
+    loc = location.lower()
+    if loc == "spam":
+        q = q.filter(GmailSyncedMessageModel.is_spam == True)
+    elif loc == "trash":
+        q = q.filter(GmailSyncedMessageModel.is_trash == True)
+    elif loc == "inbox":
+        q = q.filter(GmailSyncedMessageModel.is_inbox == True)
+    return [m.to_dict() for m in q.limit(limit).all()]
+
+
 # Tool Registry
 TOOL_REGISTRY = {
     "get_application_context": get_application_context,
@@ -368,6 +420,11 @@ TOOL_REGISTRY = {
     "get_sync_status": get_sync_status,
     "get_recommended_actions": get_recommended_actions,
     "get_application_health": get_application_health,
+    "get_latest_investigation": get_latest_investigation,
+    "get_highest_risk_emails": get_highest_risk_emails,
+    "filter_emails_by_dmarc_failure": filter_emails_by_dmarc_failure,
+    "filter_emails_by_attachments": filter_emails_by_attachments,
+    "filter_emails_by_native_location": filter_emails_by_native_location,
 }
 
 

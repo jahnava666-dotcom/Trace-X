@@ -77,7 +77,7 @@ def download_report(
             }
         )
 
-    elif fmt in ("JSON", "STIX 2.1"):
+    elif fmt in ("JSON", "STIX", "STIX 2.1"):
         ext = "json"
         content_bytes = (report.content or report.summary or "{}").encode("utf-8")
         filename = f"{report.report_id}_{report.case_id}.{ext}"
