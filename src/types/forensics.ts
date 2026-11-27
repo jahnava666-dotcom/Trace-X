@@ -30,7 +30,7 @@ export interface InfrastructureHop {
   region: string;
   asn: string;
   isp: string;
-  hostingType: 'Cloud' | 'VPS' | 'Enterprise Mail Gateway' | 'Internal Relay' | 'Residential' | 'MTA';
+  hostingType: 'Cloud' | 'VPS' | 'Enterprise Mail Gateway' | 'Internal Relay' | 'Residential' | 'MTA' | string;
   status: 'clean' | 'suspicious' | 'malicious';
   timestamp: string;
   latency: string;
@@ -38,6 +38,34 @@ export interface InfrastructureHop {
   confidence?: number;
   isPrivate?: boolean;
   city?: string;
+  // Rich server hop tracking & route intelligence fields
+  hop_number?: number;
+  ip_version?: 'IPv4' | 'IPv6' | string;
+  hostname?: string;
+  server_name?: string;
+  mail_server_from?: string | null;
+  mail_server_by?: string | null;
+  country_code?: string;
+  protocol?: string;
+  header_source?: string;
+  trust_classification?: string;
+  role_category?: 'origin_side' | 'intermediate_relay' | 'trusted_receiving' | 'private_internal' | 'unverified_forged' | 'reserved_doc' | 'unknown' | string;
+  role_explanation?: string;
+  geoip_status?: string;
+  is_geolocatable?: boolean;
+  is_trusted?: boolean;
+  raw_header?: string;
+}
+
+export interface EmailServerRoute {
+  hops: InfrastructureHop[];
+  totalHops: number;
+  geolocatedHopsCount: number;
+  privateHopsCount: number;
+  firstSendingServer?: InfrastructureHop | null;
+  finalReceivingServer?: InfrastructureHop | null;
+  ingressBoundaryHop?: number;
+  routeDisclaimer: string;
 }
 
 export interface GeoProvenance {
@@ -295,6 +323,8 @@ export interface EmailIpExtractionResponse {
   intelligence_report?: OriginIntelligenceReport;
   warnings: string[];
   forensic_disclaimer: string;
+  serverRoute?: EmailServerRoute;
+  server_route?: EmailServerRoute;
 }
 
 export interface EmailInvestigationCase {
@@ -319,6 +349,7 @@ export interface EmailInvestigationCase {
   };
   signals: ThreatSignal[];
   infrastructureHops: InfrastructureHop[];
+  serverRoute?: EmailServerRoute;
   primaryInfrastructure: {
     ip: string;
     country: string;

@@ -76,6 +76,10 @@ export const App: React.FC = () => {
     if (tabParam === 'mailbox') {
       setCurrentView('mailbox');
     }
+    const caseIdParam = params.get('caseId');
+    if (caseIdParam) {
+      handleSelectCaseById(caseIdParam);
+    }
 
     // Secure Single-Use OAuth Code Exchange
     const codeParam = params.get('code');

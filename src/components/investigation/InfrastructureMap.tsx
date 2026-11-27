@@ -21,6 +21,8 @@ import {
 import { LeafletMap, GeoLocationItem } from '../common/LeafletMap';
 import { apiClient } from '../../api/client';
 import { EmailIpExtractionSection } from './EmailIpExtractionSection';
+import { EmailServerRouteTimeline } from './EmailServerRouteTimeline';
+import { EmailServerRoute } from '../../types/forensics';
 
 export interface InfrastructureMapProps {
   hops: InfrastructureHop[];
@@ -38,6 +40,7 @@ export interface InfrastructureMapProps {
     privacyProtected?: boolean;
     privacyMessage?: string;
   };
+  serverRoute?: EmailServerRoute | null;
   initialExtractionResult?: EmailIpExtractionResponse | null;
   rawHeaders?: string;
 }
@@ -59,6 +62,7 @@ export const isValidIpAddress = (input: string): boolean => {
 export const InfrastructureMap: React.FC<InfrastructureMapProps> = ({
   hops,
   primaryInfrastructure,
+  serverRoute,
   initialExtractionResult,
   rawHeaders
 }) => {
@@ -134,7 +138,15 @@ export const InfrastructureMap: React.FC<InfrastructureMapProps> = ({
       latency: h.latency,
       step: h.step,
       isPrimary: !isPrivacyProtected && (h.ip === primaryInfrastructure.ip || idx === 0),
-      isPrivate: h.isPrivate
+      isPrivate: h.isPrivate,
+      hop_number: h.hop_number ?? (idx + 1),
+      role_category: h.role_category,
+      trust_classification: h.trust_classification,
+      protocol: h.protocol,
+      server_name: h.server_name,
+      hostname: h.hostname,
+      role_explanation: h.role_explanation,
+      raw_header: h.raw_header
     }));
   }, [currentHops, primaryInfrastructure, isPrivacyProtected]);
 
@@ -1073,6 +1085,17 @@ export const InfrastructureMap: React.FC<InfrastructureMapProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Email Server Route Timeline (Chronological Progression) */}
+      <EmailServerRouteTimeline
+        hops={currentHops}
+        serverRoute={serverRoute}
+        activeHopIndex={activeHopIndex}
+        onSelectHop={(idx) => {
+          setActiveHopIndex(idx);
+          setMapMode('email_investigation');
+        }}
+      />
 
       {/* Embedded Email-to-IP Extraction Engine Panel */}
       <EmailIpExtractionSection

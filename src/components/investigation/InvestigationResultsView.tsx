@@ -57,6 +57,7 @@ export const InvestigationResultsView: React.FC<InvestigationResultsViewProps> =
       <InfrastructureMap
         hops={caseData.infrastructureHops}
         primaryInfrastructure={caseData.primaryInfrastructure}
+        serverRoute={caseData.serverRoute}
         initialExtractionResult={caseData.extractedIps}
         rawHeaders={caseData.rawHeaders}
       />

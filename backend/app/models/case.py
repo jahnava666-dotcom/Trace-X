@@ -39,6 +39,20 @@ class CaseModel(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     def to_dict(self):
+        hops = self.infrastructure_hops or []
+        server_route = (self.geo_metadata or {}).get("serverRoute")
+        if not server_route and hops:
+            server_route = {
+                "hops": hops,
+                "totalHops": len(hops),
+                "geolocatedHopsCount": sum(1 for h in hops if h.get("coordinates") is not None),
+                "privateHopsCount": sum(1 for h in hops if h.get("isPrivate")),
+                "firstSendingServer": hops[0] if hops else None,
+                "finalReceivingServer": hops[-1] if hops else None,
+                "ingressBoundaryHop": (self.geo_metadata or {}).get("ingressBoundaryHop", len(hops)),
+                "routeDisclaimer": "Connecting route lines visualize the reconstructed email delivery sequence between mail servers, NOT the physical path of network cables or underlying packet routing."
+            }
+
         return {
             "caseId": self.case_id,
             "email": self.email,
@@ -56,7 +70,8 @@ class CaseModel(Base):
             "assignedAnalyst": self.assigned_analyst,
             "auth": self.auth or {},
             "signals": self.signals or [],
-            "infrastructureHops": self.infrastructure_hops or [],
+            "infrastructureHops": hops,
+            "serverRoute": server_route,
             "primaryInfrastructure": self.primary_infrastructure or {},
             "timeline": self.timeline or [],
             "threatIntel": self.threat_intel or [],

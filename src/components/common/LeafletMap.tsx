@@ -33,6 +33,14 @@ export interface GeoLocationItem {
   isPrimary?: boolean;
   isPrivate?: boolean;
   note?: string;
+  hop_number?: number;
+  role_category?: 'origin_side' | 'intermediate_relay' | 'trusted_receiving' | 'private_internal' | 'unverified_forged' | 'reserved_doc' | 'unknown' | string;
+  trust_classification?: string;
+  protocol?: string;
+  server_name?: string;
+  hostname?: string;
+  role_explanation?: string;
+  raw_header?: string;
 }
 
 export interface LeafletMapProps {
@@ -67,18 +75,42 @@ export const isValidCoordinate = (coords?: [number, number] | null): coords is [
 };
 
 /**
- * Creates custom vector divIcon for Leaflet markers matching TRACE-X threat levels.
- * Avoids any missing PNG asset path issues in modern bundlers.
+ * Creates custom vector divIcon for Leaflet markers displaying sequential hop numbers
+ * and distinct colors for sending-side, intermediate relays, and receiving infrastructure.
  */
-const createMarkerIcon = (status: string = 'clean', isPrimary: boolean = false, isSelected: boolean = false): L.DivIcon => {
+const createMarkerIcon = (
+  hopNumber?: number,
+  roleCategory?: string,
+  status: string = 'clean',
+  isPrimary: boolean = false,
+  isSelected: boolean = false
+): L.DivIcon => {
   const isMalicious = status === 'malicious';
   const isSuspicious = status === 'suspicious';
-  const color = isMalicious ? '#ef4444' : isSuspicious ? '#f59e0b' : '#3b82f6';
-  const size = isSelected ? 22 : isPrimary ? 20 : 16;
-  const anchor = Math.round(size / 2);
 
-  const pulseRing = (isMalicious || isPrimary) ? `
-    <span style="position: absolute; top: -6px; left: -6px; width: ${size + 12}px; height: ${size + 12}px; border-radius: 9999px; background-color: ${color}; opacity: 0.4; animation: ping 2s cubic-bezier(0, 0, 0.2, 1) infinite;"></span>
+  // Distinct Color Scheme based on RFC email hop role:
+  // - First identifiable sending-side server: Amber / Orange #f59e0b
+  // - Intermediate transit relay: Blue #2563eb
+  // - Final receiving infrastructure: Emerald #10b981
+  let color = '#2563eb';
+  if (isMalicious) {
+    color = '#ef4444';
+  } else if (roleCategory === 'origin_side') {
+    color = '#f59e0b';
+  } else if (roleCategory === 'trusted_receiving') {
+    color = '#10b981';
+  } else if (isSuspicious) {
+    color = '#f59e0b';
+  } else if (isPrimary) {
+    color = '#6366f1';
+  }
+
+  const size = isSelected ? 28 : 24;
+  const anchor = Math.round(size / 2);
+  const displayText = hopNumber !== undefined && hopNumber !== null ? `${hopNumber}` : (isPrimary ? 'P' : '•');
+
+  const pulseRing = (isMalicious || isPrimary || isSelected || roleCategory === 'origin_side') ? `
+    <span style="position: absolute; top: -5px; left: -5px; width: ${size + 10}px; height: ${size + 10}px; border-radius: 9999px; background-color: ${color}; opacity: 0.35; animation: ping 2s cubic-bezier(0, 0, 0.2, 1) infinite;"></span>
   ` : '';
 
   return L.divIcon({
@@ -93,8 +125,17 @@ const createMarkerIcon = (status: string = 'clean', isPrimary: boolean = false, 
           background-color: ${color};
           border: ${isSelected ? '3px solid #ffffff' : '2px solid #ffffff'};
           box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.4), 0 2px 4px -2px rgba(0, 0, 0, 0.4);
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          color: #ffffff;
+          font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+          font-weight: 800;
+          font-size: ${displayText.length > 1 ? '10px' : '11px'};
           transition: transform 0.2s;
-        "></div>
+        ">
+          ${displayText}
+        </div>
       </div>
     `,
     iconSize: [size, size],
@@ -162,11 +203,13 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [triggerFit, setTriggerFit] = useState<number>(0);
 
-  // Filter for valid coordinates only — strictly never render fake locations
+  // Filter for valid coordinates only and sort chronologically by hop_number
   const validLocations = useMemo(() => {
-    return locations.filter((loc): loc is GeoLocationItem & { coordinates: [number, number] } =>
-      isValidCoordinate(loc.coordinates)
-    );
+    return locations
+      .filter((loc): loc is GeoLocationItem & { coordinates: [number, number] } =>
+        isValidCoordinate(loc.coordinates)
+      )
+      .sort((a, b) => (a.hop_number ?? 0) - (b.hop_number ?? 0));
   }, [locations]);
 
   // Check if all locations are private / RFC-1918 networks
@@ -341,16 +384,29 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       } ${className}`}
       style={{ height: isFullscreen ? 'calc(100vh - 2rem)' : height }}
     >
-      {/* Top Map Control Bar */}
-      <div className="relative z-10 flex items-center justify-between px-4 py-2.5 bg-slate-900/90 backdrop-blur-md border-b border-slate-800">
-        <div className="flex items-center gap-2.5">
-          <span className="flex h-2.5 w-2.5 rounded-full bg-red-500 animate-ping"></span>
+      {/* Top Map Control Bar with Sequential Route Legend */}
+      <div className="relative z-10 flex flex-wrap items-center justify-between px-4 py-2.5 bg-slate-900/90 backdrop-blur-md border-b border-slate-800 gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="flex h-2.5 w-2.5 rounded-full bg-emerald-500 animate-ping"></span>
           <span className="text-xs font-mono font-bold tracking-wider uppercase text-slate-200">
-            Global Relay Trajectory (OpenStreetMap)
+            Email Server Hop Route (Leaflet + OpenStreetMap)
           </span>
-          <span className="hidden sm:inline-block text-[11px] font-mono text-slate-400 bg-slate-800 border border-slate-700 px-2 py-0.5 rounded-md">
-            {validLocations.length} Geocoded Hop{validLocations.length > 1 ? 's' : ''}
+          <span className="text-[11px] font-mono text-slate-400 bg-slate-800 border border-slate-700 px-2 py-0.5 rounded-md">
+            {validLocations.length} Geolocated Hop{validLocations.length > 1 ? 's' : ''}
           </span>
+
+          {/* Role Legend Pills */}
+          <div className="hidden md:flex items-center gap-1.5 text-[10px] font-mono pl-2 border-l border-slate-800">
+            <span className="inline-flex items-center gap-1 text-amber-400 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/30">
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-400"></span> Sending Server
+            </span>
+            <span className="inline-flex items-center gap-1 text-blue-400 bg-blue-500/10 px-1.5 py-0.5 rounded border border-blue-500/30">
+              <span className="w-1.5 h-1.5 rounded-full bg-blue-400"></span> Intermediate Relay
+            </span>
+            <span className="inline-flex items-center gap-1 text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/30">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span> Receiving MX
+            </span>
+          </div>
         </div>
 
         {/* Action Controls: Tile Switcher, Reset Zoom, Fullscreen */}
@@ -444,10 +500,11 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
             />
           )}
 
-          {/* Location Markers with Custom Threat-Aware DivIcons */}
+          {/* Location Markers with Custom Sequential Threat & Role Aware DivIcons */}
           {validLocations.map((loc, idx) => {
             const isSelected = activeLocation?.ip === loc.ip || activeLocation?.id === loc.id;
-            const icon = createMarkerIcon(loc.status, loc.isPrimary || idx === 0, isSelected);
+            const hopNum = loc.hop_number ?? (idx + 1);
+            const icon = createMarkerIcon(hopNum, loc.role_category, loc.status, loc.isPrimary || idx === 0, isSelected);
 
             const isMalicious = loc.status === 'malicious';
             const isSuspicious = loc.status === 'suspicious';
@@ -455,7 +512,9 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
             const badgeText = isMalicious ? '#b91c1c' : isSuspicious ? '#b45309' : '#1d4ed8';
             const badgeBorder = isMalicious ? '#fca5a5' : isSuspicious ? '#fcd34d' : '#93c5fd';
 
-            const locationText = [loc.city, loc.region, loc.country].filter(Boolean).join(', ') || 'Unknown Location';
+            const roleBadgeBg = loc.role_category === 'origin_side' ? '#fef3c7' : loc.role_category === 'trusted_receiving' ? '#d1fae5' : '#dbeafe';
+            const roleBadgeText = loc.role_category === 'origin_side' ? '#92400e' : loc.role_category === 'trusted_receiving' ? '#065f46' : '#1e40af';
+            const roleBadgeBorder = loc.role_category === 'origin_side' ? '#fcd34d' : loc.role_category === 'trusted_receiving' ? '#6ee7b7' : '#93c5fd';
 
             return (
               <Marker
@@ -470,12 +529,15 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
                   }
                 }}
               >
-                {/* Popup displaying all required details */}
+                {/* Popup displaying complete sequential hop telemetry */}
                 <Popup className="tracex-custom-popup">
-                  <div style={{ minWidth: '220px', maxWidth: '280px', color: '#0f172a', padding: '4px' }}>
+                  <div style={{ minWidth: '240px', maxWidth: '300px', color: '#0f172a', padding: '4px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px', borderBottom: '1px solid #e2e8f0', paddingBottom: '4px' }}>
-                      <span style={{ fontSize: '10px', fontWeight: 700, textTransform: 'uppercase', color: '#64748b' }}>
-                        {loc.step || 'Relay Node'}
+                      <span style={{ fontSize: '10px', fontWeight: 800, textTransform: 'uppercase', color: '#475569', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                        <span style={{ background: '#0f172a', color: '#ffffff', borderRadius: '9999px', width: '16px', height: '16px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: '9px' }}>
+                          {hopNum}
+                        </span>
+                        {loc.step || `Hop #${hopNum}`}
                       </span>
                       <span style={{ fontSize: '9px', fontWeight: 700, padding: '2px 6px', borderRadius: '9999px', textTransform: 'uppercase', background: badgeBg, color: badgeText, border: `1px solid ${badgeBorder}` }}>
                         {loc.status || 'Clean'}
@@ -483,18 +545,29 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
                     </div>
 
                     <div style={{ fontSize: '13px', fontWeight: 800, color: '#0f172a', marginBottom: '2px' }}>
-                      {loc.label}
+                      {loc.server_name || loc.label}
                     </div>
                     <div style={{ fontFamily: 'ui-monospace, monospace', fontSize: '12px', fontWeight: 700, color: '#2563eb', marginBottom: '6px' }}>
                       {loc.ip}
                     </div>
 
-                    <div style={{ fontSize: '11px', color: '#334155', lineHeight: '1.4' }}>
-                      <div style={{ marginBottom: '2px' }}>
-                        <strong style={{ color: '#64748b' }}>Estimated City:</strong> {loc.city || 'Unknown'}
+                    {/* Role Classification Tag */}
+                    {loc.trust_classification && (
+                      <div style={{ marginBottom: '6px' }}>
+                        <span style={{ fontSize: '9px', fontWeight: 700, padding: '2px 6px', borderRadius: '4px', background: roleBadgeBg, color: roleBadgeText, border: `1px solid ${roleBadgeBorder}`, display: 'inline-block' }}>
+                          {loc.trust_classification}
+                        </span>
                       </div>
+                    )}
+
+                    <div style={{ fontSize: '11px', color: '#334155', lineHeight: '1.4' }}>
+                      {loc.hostname && loc.hostname !== 'N/A' && (
+                        <div style={{ marginBottom: '2px' }}>
+                          <strong style={{ color: '#64748b' }}>Hostname:</strong> {loc.hostname}
+                        </div>
+                      )}
                       <div style={{ marginBottom: '2px' }}>
-                        <strong style={{ color: '#64748b' }}>Region & Country:</strong> {[loc.region, loc.country].filter(Boolean).join(', ') || 'Unknown'}
+                        <strong style={{ color: '#64748b' }}>Location:</strong> {[loc.city, loc.region, loc.country].filter(Boolean).join(', ') || 'Unknown'}
                       </div>
                       {loc.isp && (
                         <div style={{ marginBottom: '2px' }}>
@@ -506,18 +579,21 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
                           <strong style={{ color: '#64748b' }}>ASN:</strong> {loc.asn}
                         </div>
                       )}
-                      {loc.confidence !== undefined && (
+                      {loc.protocol && (
                         <div style={{ marginBottom: '2px' }}>
-                          <strong style={{ color: '#64748b' }}>Geo Confidence:</strong> {loc.confidence}%
+                          <strong style={{ color: '#64748b' }}>Protocol:</strong> {loc.protocol}
                         </div>
                       )}
-                      {loc.latency && (
-                        <div style={{ marginBottom: '2px' }}>
-                          <strong style={{ color: '#64748b' }}>Handoff Latency:</strong> {loc.latency}
+                      {loc.timestamp && (
+                        <div style={{ marginBottom: '2px', fontSize: '10px', color: '#64748b' }}>
+                          <strong>Time:</strong> {loc.timestamp}
                         </div>
                       )}
                       <div style={{ fontFamily: 'ui-monospace, monospace', fontSize: '10px', color: '#64748b', borderTop: '1px dashed #e2e8f0', paddingTop: '4px', marginTop: '6px' }}>
                         Coords: {loc.coordinates[0].toFixed(4)}° N, {loc.coordinates[1].toFixed(4)}° E
+                      </div>
+                      <div style={{ fontSize: '9px', fontStyle: 'italic', color: '#94a3b8', marginTop: '4px', borderTop: '1px solid #f1f5f9', paddingTop: '4px' }}>
+                        Route line indicates chronological mail hop progression, not physical network cabling.
                       </div>
                     </div>
                   </div>
