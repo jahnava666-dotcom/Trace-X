@@ -17,6 +17,7 @@ _REVOKED_CACHE: Set[str] = set()
 DEFAULT_WEAK_SECRETS = {
     "tracex-secret-key-32-chars-aes",
     "tracex-session-signing-key-32-chars-hmac",
+    "tracex-checkpoint-key-32-chars-hmac",
     "secret",
     "changeme",
     "12345678",
@@ -24,16 +25,20 @@ DEFAULT_WEAK_SECRETS = {
     "default-secret-key"
 }
 
-def validate_production_keys() -> Tuple[str, str]:
+def validate_production_keys() -> Tuple[str, str, str]:
     """
     KEY SEPARATION & STRENGTH VALIDATION:
-    Ensures that GMAIL_TOKEN_ENCRYPTION_KEY (AES-256 Fernet) and
-    TRACE_X_SESSION_SIGNING_KEY (HMAC-SHA256) are distinct and robust.
+    Ensures that:
+    1. GMAIL_TOKEN_ENCRYPTION_KEY (AES-256 Fernet for email OAuth credentials)
+    2. TRACE_X_SESSION_SIGNING_KEY (HMAC-SHA256 for user session tokens)
+    3. TRACE_X_AUDIT_CHECKPOINT_KEY (HMAC-SHA256 for custody audit checkpoints)
+    are all distinct, non-empty, and robust.
     
-    In production environments, raises RuntimeError if either key is missing or weak (< 32 characters or default).
+    In production environments, raises RuntimeError if any key is missing or weak (< 32 characters or default).
     """
     enc_key = getattr(settings, "GMAIL_TOKEN_ENCRYPTION_KEY", "").strip()
     sign_key = getattr(settings, "TRACE_X_SESSION_SIGNING_KEY", "").strip()
+    chk_key = getattr(settings, "TRACE_X_AUDIT_CHECKPOINT_KEY", "").strip()
     is_prod = getattr(settings, "ENVIRONMENT", "development").lower() == "production"
 
     if is_prod:
@@ -56,10 +61,20 @@ def validate_production_keys() -> Tuple[str, str]:
                 f"[FATAL SECURITY ERROR] TRACE_X_SESSION_SIGNING_KEY in production is weak ({len(sign_key)} chars). "
                 "Requires >= 32 characters."
             )
-        if enc_key == sign_key:
+        if not chk_key:
             raise RuntimeError(
-                "[FATAL SECURITY ERROR] Key reuse detected! GMAIL_TOKEN_ENCRYPTION_KEY and "
-                "TRACE_X_SESSION_SIGNING_KEY must be distinct keys."
+                "[FATAL SECURITY ERROR] TRACE_X_AUDIT_CHECKPOINT_KEY is missing in production environment. "
+                "Key separation requires a dedicated checkpoint signing key distinct from session signing."
+            )
+        if len(chk_key) < 32 or chk_key in DEFAULT_WEAK_SECRETS:
+            raise RuntimeError(
+                f"[FATAL SECURITY ERROR] TRACE_X_AUDIT_CHECKPOINT_KEY in production is weak ({len(chk_key)} chars). "
+                "Requires >= 32 characters."
+            )
+        if len({enc_key, sign_key, chk_key}) < 3:
+            raise RuntimeError(
+                "[FATAL SECURITY ERROR] Key reuse detected! GMAIL_TOKEN_ENCRYPTION_KEY, "
+                "TRACE_X_SESSION_SIGNING_KEY, and TRACE_X_AUDIT_CHECKPOINT_KEY must all be distinct keys."
             )
 
     # In development: fallback to deterministic distinct keys if unset
@@ -67,12 +82,24 @@ def validate_production_keys() -> Tuple[str, str]:
         sign_key = "tracex-session-signing-key-32-chars-hmac"
     if not enc_key:
         enc_key = "tracex-secret-key-32-chars-aes"
+    if not chk_key:
+        chk_key = "tracex-checkpoint-key-32-chars-hmac"
 
-    return enc_key, sign_key
+    return enc_key, sign_key, chk_key
 
 def _get_signing_key() -> bytes:
     """Derive dedicated HMAC session signing key (Key Separation)."""
-    _, sign_key = validate_production_keys()
+    _, sign_key, _ = validate_production_keys()
+    return sign_key.encode("utf-8")
+
+def get_audit_checkpoint_key() -> Tuple[bytes, str]:
+    """
+    Derive dedicated HMAC audit checkpoint signing key and key identifier (Key Separation).
+    Returns (key_bytes, key_id). Never leaks key material to logs or client responses.
+    """
+    _, _, chk_key = validate_production_keys()
+    key_id = getattr(settings, "TRACE_X_AUDIT_CHECKPOINT_KEY_ID", "chk-v1").strip() or "chk-v1"
+    return chk_key.encode("utf-8"), key_id
     return sign_key.encode("utf-8")
 
 def create_access_token(user_id: str, role: str = "analyst", expires_in_seconds: int = 86400) -> str:

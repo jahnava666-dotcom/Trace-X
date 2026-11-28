@@ -18,7 +18,8 @@ from ..core.security import (
     compute_sha256_file,
     sanitize_filename,
     validate_evidence_payload,
-    FORENSIC_INTEGRITY_DISCLAIMER
+    FORENSIC_INTEGRITY_DISCLAIMER,
+    get_audit_checkpoint_key
 )
 from ..models.evidence import EvidenceModel
 from ..models.audit import AuditLogModel, GENESIS_HASH
@@ -121,19 +122,22 @@ def compute_audit_hash(prev_hash: str, event_data: dict) -> str:
 def update_audit_checkpoint(sequence_number: int, head_hash: str) -> Dict[str, Any]:
     """
     Anchor the latest audit-chain hash independently in an external signed JSON checkpoint.
-    Uses HMAC-SHA256 with the server signing key to prevent forged offline tampering.
+    Uses HMAC-SHA256 with the dedicated TRACE_X_AUDIT_CHECKPOINT_KEY (Key Separation)
+    to prevent forged offline tampering. Never exposes key material.
     """
     checkpoint_time = normalize_utc_timestamp(None)
     chain_id = "tracex-custody-ledger-main"
-    signing_payload = f"{chain_id}:{sequence_number}:{head_hash}:{checkpoint_time}"
-    
-    secret = (getattr(settings, "TRACE_X_SESSION_SIGNING_KEY", None) or "tracex-forensic-secret-salt-key-2026").encode("utf-8")
-    sig = hmac.new(secret, signing_payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    secret_bytes, key_id = get_audit_checkpoint_key()
+
+    # Canonical signing payload covering chain ID, sequence number, head hash, timestamp, and key ID
+    signing_payload = f"{chain_id}:{sequence_number}:{head_hash}:{checkpoint_time}:{key_id}"
+    sig = hmac.new(secret_bytes, signing_payload.encode("utf-8"), hashlib.sha256).hexdigest()
 
     checkpoint_data = {
         "chain_id": chain_id,
         "sequence_number": sequence_number,
         "head_hash": head_hash,
+        "key_id": key_id,
         "checkpoint_created_at": checkpoint_time,
         "signature_algorithm": "HMAC-SHA256",
         "signature": sig,
@@ -142,7 +146,8 @@ def update_audit_checkpoint(sequence_number: int, head_hash: str) -> Dict[str, A
 
     try:
         settings.EVIDENCE_VAULT_DIR.mkdir(parents=True, exist_ok=True)
-        temp_checkpoint = CHECKPOINT_FILE.with_suffix(".tmp")
+        # Process-safe atomic file replacement using unique temporary filename
+        temp_checkpoint = CHECKPOINT_FILE.parent / f"custody_checkpoint.{os.getpid()}.{secrets.token_hex(4)}.tmp"
         with open(temp_checkpoint, "w", encoding="utf-8") as f:
             json.dump(checkpoint_data, f, indent=2)
         os.replace(temp_checkpoint, CHECKPOINT_FILE)
@@ -155,6 +160,9 @@ def update_audit_checkpoint(sequence_number: int, head_hash: str) -> Dict[str, A
 def verify_audit_checkpoint(db: Session) -> Dict[str, Any]:
     """
     Verify the independent signed checkpoint file against the current database state.
+    Enforces dedicated TRACE_X_AUDIT_CHECKPOINT_KEY validation while supporting
+    backward-compatible verification of legacy checkpoints during migration.
+    Never exposes key secrets in responses or logs.
     """
     if not CHECKPOINT_FILE.exists():
         return {
@@ -172,21 +180,52 @@ def verify_audit_checkpoint(db: Session) -> Dict[str, Any]:
         head_hash = data.get("head_hash")
         created_at = data.get("checkpoint_created_at")
         sig = data.get("signature")
+        key_id = data.get("key_id")
 
-        # Verify HMAC signature
-        secret = (getattr(settings, "TRACE_X_SESSION_SIGNING_KEY", None) or "tracex-forensic-secret-salt-key-2026").encode("utf-8")
-        signing_payload = f"{chain_id}:{seq_num}:{head_hash}:{created_at}"
-        expected_sig = hmac.new(secret, signing_payload.encode("utf-8"), hashlib.sha256).hexdigest()
-
-        if not hmac.compare_digest(sig, expected_sig):
+        if not sig or not chain_id or seq_num is None or not head_hash:
             return {
                 "checkpointValid": False,
                 "exists": True,
-                "message": "CRITICAL: Checkpoint signature verification failed! Possible manual tampering with checkpoint file."
+                "message": "CRITICAL: Malformed checkpoint file. Required attributes missing."
+            }
+
+        secret_bytes, active_key_id = get_audit_checkpoint_key()
+
+        sig_verified = False
+        sig_provenance = "dedicated_key"
+
+        if key_id:
+            # Checkpoint contains explicit key_id: payload includes key_id
+            signing_payload = f"{chain_id}:{seq_num}:{head_hash}:{created_at}:{key_id}"
+            expected_sig = hmac.new(secret_bytes, signing_payload.encode("utf-8"), hashlib.sha256).hexdigest()
+            if hmac.compare_digest(sig, expected_sig):
+                sig_verified = True
+                sig_provenance = f"dedicated_key_{key_id}"
+        else:
+            # Legacy checkpoint payload without key_id: f"{chain_id}:{seq_num}:{head_hash}:{created_at}"
+            legacy_payload = f"{chain_id}:{seq_num}:{head_hash}:{created_at}"
+            # 1. Try dedicated checkpoint key without key_id
+            sig_dedicated = hmac.new(secret_bytes, legacy_payload.encode("utf-8"), hashlib.sha256).hexdigest()
+            if hmac.compare_digest(sig, sig_dedicated):
+                sig_verified = True
+                sig_provenance = "dedicated_key_legacy_payload"
+            else:
+                # 2. Fallback to legacy session key during migration
+                legacy_session_secret = (getattr(settings, "TRACE_X_SESSION_SIGNING_KEY", None) or "tracex-forensic-secret-salt-key-2026").encode("utf-8")
+                sig_session = hmac.new(legacy_session_secret, legacy_payload.encode("utf-8"), hashlib.sha256).hexdigest()
+                if hmac.compare_digest(sig, sig_session):
+                    sig_verified = True
+                    sig_provenance = "legacy_session_key_migrated"
+
+        if not sig_verified:
+            return {
+                "checkpointValid": False,
+                "exists": True,
+                "message": "CRITICAL: Checkpoint signature verification failed! Possible manual tampering or unauthorized checkpoint key."
             }
 
         # Verify against database head
-        last_log = db.query(AuditLogModel).order_by(AuditLogModel.sequence_number.desc()).first()
+        last_log = db.query(AuditLogModel).order_by(AuditLogModel.id.desc()).first()
         if not last_log:
             return {
                 "checkpointValid": False,
@@ -209,9 +248,18 @@ def verify_audit_checkpoint(db: Session) -> Dict[str, Any]:
             "exists": True,
             "sequenceNumber": seq_num,
             "headHash": head_hash,
+            "keyId": key_id or "legacy_session_key",
+            "keyProvenance": sig_provenance,
             "checkpointCreatedAt": created_at,
             "signatureAlgorithm": data.get("signature_algorithm", "HMAC-SHA256"),
             "message": "Independent signed audit checkpoint verified matching database head."
+        }
+
+    except Exception as exc:
+        return {
+            "checkpointValid": False,
+            "exists": True,
+            "message": f"Error verifying independent checkpoint: {str(exc)}"
         }
 
     except Exception as exc:
@@ -428,6 +476,19 @@ def validate_custody_chain(db: Session) -> Dict[str, Any]:
                 "foundSequence": actual_seq,
                 "verifiedAt": normalize_utc_timestamp(None),
                 "message": f"Sequence discontinuity detected at position #{idx}: expected sequence {expected_seq}, found {actual_seq}."
+            }
+
+        # Explicit genesis block anchor validation at sequence #1
+        if idx == 0 and log.prev_hash != GENESIS_HASH:
+            return {
+                "chainValid": False,
+                "totalEvents": len(logs),
+                "brokenIndex": 0,
+                "tamperedEventId": log.event_id or str(log.id),
+                "expectedPrevHash": GENESIS_HASH,
+                "foundPrevHash": log.prev_hash,
+                "verifiedAt": normalize_utc_timestamp(None),
+                "message": f"Genesis block anchor invalid at sequence #1: expected {GENESIS_HASH}, found {log.prev_hash}. Unexpected genesis changes are strictly rejected."
             }
 
         # Check prev_hash continuity

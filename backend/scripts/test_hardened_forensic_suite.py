@@ -102,7 +102,28 @@ def run_tests():
     prod_size_before = PROD_DB_PATH.stat().st_size
     with open(PROD_DB_PATH, "rb") as f:
         prod_hash_before = hashlib.sha256(f.read()).hexdigest()
-    print(f"[SETUP] Production database baseline captured (Size: {prod_size_before} bytes, Hash: {prod_hash_before[:16]}...)")
+
+    # Query production DB metadata directly (read-only)
+    from app.models.audit import AuditLogModel, GENESIS_HASH
+    from app.models.evidence import EvidenceModel
+    from app.models.case import CaseModel
+
+    prod_temp_engine = create_engine(
+        f"sqlite:///{str(PROD_DB_PATH).replace(chr(92), '/')}",
+        connect_args={"check_same_thread": False, "timeout": 60.0}
+    )
+    ProdTempSession = sessionmaker(bind=prod_temp_engine)
+    prod_s = ProdTempSession()
+    prod_last_evt = prod_s.query(AuditLogModel).order_by(AuditLogModel.id.desc()).first()
+    prod_event_count = prod_s.query(AuditLogModel).count()
+    prod_head_hash = prod_last_evt.curr_hash if prod_last_evt else "NONE"
+    prod_head_seq = (prod_last_evt.sequence_number or prod_last_evt.id) if prod_last_evt else 0
+    prod_s.close()
+    prod_temp_engine.dispose()
+
+    print(f"[PRODUCTION BASELINE] Size: {prod_size_before} bytes | SHA-256: {prod_hash_before}")
+    print(f"                      Total Events: {prod_event_count} | Head Sequence: #{prod_head_seq}")
+    print(f"                      Head Hash: {prod_head_hash[:16]}... | Genesis: {GENESIS_HASH[:16]}...\n")
 
     # 2. Clone production database to isolated disposable test DB
     if DISPOSABLE_DB_PATH.exists():
@@ -327,7 +348,11 @@ def run_tests():
         # -------------------------------------------------------------
         # TEST 7: Multi-Process Concurrent Append Integrity (20 Separate OS Processes)
         # -------------------------------------------------------------
+        pre_worker_log = db.query(AuditLogModel).order_by(AuditLogModel.id.desc()).first()
+        pre_worker_seq = (pre_worker_log.sequence_number or pre_worker_log.id) if pre_worker_log else 0
         print("[TEST 7] Testing multi-process concurrent append integrity across 20 SEPARATE OS PROCESSES...")
+        print(f"  -> Disposable test DB starting sequence before worker pool: #{pre_worker_seq}")
+
         process_count = 20
         with multiprocessing.Pool(processes=process_count) as pool:
             proc_tasks = [(i, DISPOSABLE_DB_PATH, DISPOSABLE_VAULT_DIR) for i in range(process_count)]
@@ -340,6 +365,7 @@ def run_tests():
         pids = set(r["pid"] for r in proc_results)
 
         print(f"  -> Spawned {len(pids)} unique OS processes.")
+        print(f"  -> Disposable test DB ending sequence after 20 workers: #{seq_nums[-1]}")
         # Verify no collisions
         assert len(seq_nums) == len(set(seq_nums)), "Sequence number collision detected across OS processes!"
         # Verify strictly monotonic increment (+1)
@@ -351,12 +377,16 @@ def run_tests():
         # Validate complete chain
         chain_check = evidence_service.validate_custody_chain(db)
         assert chain_check["chainValid"], f"Audit chain broke after multi-process appends: {chain_check['message']}"
+        assert chain_check["checkpointStatus"]["checkpointValid"], "Disposable checkpoint failed verification!"
+        print(f"  -> Disposable checkpoint head: Seq #{chain_check['checkpointStatus']['sequenceNumber']}, Hash {chain_check['checkpointStatus']['headHash'][:16]}...")
         print(f"  ✓ TEST 7 PASSED: 20 separate OS worker processes produced strictly sequential, collision-free blocks (Seqs: {seq_nums[0]}..{seq_nums[-1]}).\n")
 
         # -------------------------------------------------------------
-        # TEST 8: Historical event provenance
+        # TEST 8: Historical Event Provenance, Genesis Anchor Reconciliation & Dedicated Checkpoint Key Separation
         # -------------------------------------------------------------
-        print("[TEST 8] Verifying historical event provenance...")
+        print("[TEST 8] Verifying provenance, genesis hash anchor, and dedicated checkpoint key separation...")
+        
+        # Sub-check A: Historical Provenance (v1 vs v2)
         hist_record = db.query(AuditLogModel).filter(AuditLogModel.sequence_number == 1).first()
         assert hist_record.provenance == "legacy_migrated"
         assert hist_record.schema_version == "v1"
@@ -364,7 +394,57 @@ def run_tests():
         report = evidence_service.validate_custody_chain(db)
         assert report["historicalEventsCount"] >= 831
         assert "Historical custody events" in report["provenanceDisclosure"]
-        print(f"  ✓ TEST 8 PASSED: Provenance explicitly distinguishes {report['historicalEventsCount']} legacy v1 events from {report['nativeEventsCount']} native v2 events.\n")
+        print(f"  -> Provenance verified: {report['historicalEventsCount']} legacy v1 events, {report['nativeEventsCount']} native v2 events.")
+
+        # Sub-check B: Genesis Hash Reconciliation
+        assert GENESIS_HASH == "0000000000000000000000000000000000000000000000000000000000000000", "Configured GENESIS_HASH must be 64 zeroes!"
+        assert hist_record.prev_hash == GENESIS_HASH, f"Sequence #1 must anchor to 64 zeroes, found {hist_record.prev_hash}"
+
+        # Tamper test on genesis block: replace with e3b0c442... (empty string sha256)
+        EMPTY_STR_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        db.query(AuditLogModel).filter(AuditLogModel.sequence_number == 1).update({"prev_hash": EMPTY_STR_SHA256})
+        db.commit()
+
+        genesis_tamper = evidence_service.validate_custody_chain(db)
+        assert not genesis_tamper["chainValid"], "Unexpected genesis change (e3b0c442...) was NOT rejected!"
+        assert "Genesis block anchor invalid" in genesis_tamper["message"]
+        print(f"  -> Unexpected genesis alteration (e3b0c442...) correctly rejected: {genesis_tamper['message'][:60]}...")
+
+        # Restore genesis block
+        db.query(AuditLogModel).filter(AuditLogModel.sequence_number == 1).update({"prev_hash": GENESIS_HASH})
+        db.commit()
+        genesis_restored = evidence_service.validate_custody_chain(db)
+        assert genesis_restored["chainValid"], "Restoring genuine 64-zero genesis failed!"
+
+        # Sub-check C: Dedicated Checkpoint Key Separation
+        from app.core.security import validate_production_keys, get_audit_checkpoint_key
+        enc_k, sign_k, chk_k = validate_production_keys()
+        assert sign_k != chk_k, "TRACE_X_SESSION_SIGNING_KEY and TRACE_X_AUDIT_CHECKPOINT_KEY must be distinct!"
+        assert enc_k != chk_k, "GMAIL_TOKEN_ENCRYPTION_KEY and TRACE_X_AUDIT_CHECKPOINT_KEY must be distinct!"
+
+        _, active_key_id = get_audit_checkpoint_key()
+        with open(DISPOSABLE_CHECKPOINT_FILE, "r", encoding="utf-8") as f:
+            chk_json = json.load(f)
+        assert chk_json.get("key_id") == active_key_id, f"Checkpoint must contain key_id {active_key_id}"
+
+        # Checkpoint signature tampering test
+        orig_sig = chk_json["signature"]
+        chk_json["signature"] = "0000000000000000000000000000000000000000000000000000000000000000"
+        with open(DISPOSABLE_CHECKPOINT_FILE, "w", encoding="utf-8") as f:
+            json.dump(chk_json, f)
+
+        tampered_chk_check = evidence_service.verify_audit_checkpoint(db)
+        assert not tampered_chk_check["checkpointValid"], "Forged checkpoint signature was NOT rejected!"
+        print(f"  -> Checkpoint signature tampering correctly detected and rejected.")
+
+        # Restore valid signature
+        chk_json["signature"] = orig_sig
+        with open(DISPOSABLE_CHECKPOINT_FILE, "w", encoding="utf-8") as f:
+            json.dump(chk_json, f)
+        restored_chk_check = evidence_service.verify_audit_checkpoint(db)
+        assert restored_chk_check["checkpointValid"], "Restored checkpoint failed to verify!"
+
+        print(f"  ✓ TEST 8 PASSED: Provenance, Genesis 64-zero anchor immutability, and Dedicated Checkpoint Key separation fully verified.\n")
 
         # -------------------------------------------------------------
         # TEST 9: Evidence restoration after tamper detection

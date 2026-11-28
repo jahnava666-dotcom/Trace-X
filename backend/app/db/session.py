@@ -21,9 +21,12 @@ if settings.DATABASE_URL.startswith("sqlite"):
     def set_sqlite_pragma(dbapi_connection, connection_record):
         cursor = dbapi_connection.cursor()
         try:
+            sync_mode = getattr(settings, "SQLITE_SYNCHRONOUS", "NORMAL").upper()
+            if sync_mode not in ("NORMAL", "FULL", "EXTRA", "OFF"):
+                sync_mode = "NORMAL"
             cursor.execute("PRAGMA journal_mode=WAL")
             cursor.execute("PRAGMA busy_timeout=60000")
-            cursor.execute("PRAGMA synchronous=NORMAL")
+            cursor.execute(f"PRAGMA synchronous={sync_mode}")
         finally:
             cursor.close()
 

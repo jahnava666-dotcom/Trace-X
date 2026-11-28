@@ -94,6 +94,13 @@ class Settings:
 
     # Cryptographic Session Signing: Dedicated 32+ byte HMAC-SHA256 secret key for signing session tokens (Key Separation)
     TRACE_X_SESSION_SIGNING_KEY: str = os.getenv("TRACE_X_SESSION_SIGNING_KEY", "")
+
+    # Cryptographic Audit Checkpoint Signing: Dedicated 32+ byte HMAC-SHA256 secret key for custody checkpoints (Key Separation)
+    TRACE_X_AUDIT_CHECKPOINT_KEY: str = os.getenv("TRACE_X_AUDIT_CHECKPOINT_KEY", "")
+    TRACE_X_AUDIT_CHECKPOINT_KEY_ID: str = os.getenv("TRACE_X_AUDIT_CHECKPOINT_KEY_ID", "chk-v1")
+
+    # SQLite Durability Mode: NORMAL (default for WAL) or FULL (high durability for critical forensic writes)
+    SQLITE_SYNCHRONOUS: str = os.getenv("SQLITE_SYNCHRONOUS", "NORMAL").upper()
     GMAIL_AUTO_SYNC_INTERVAL_SECONDS: int = int(os.getenv("GMAIL_AUTO_SYNC_INTERVAL_SECONDS", "300"))
     GMAIL_DEFAULT_SYNC_HOURS: int = int(os.getenv("GMAIL_DEFAULT_SYNC_HOURS", "48"))
 

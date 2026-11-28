@@ -4,6 +4,10 @@ from datetime import datetime, timezone
 from sqlalchemy import Column, Integer, String, Text, DateTime, JSON
 from ..db.session import Base
 
+# The authoritative genesis block anchor for the TRACE-X custody audit trail.
+# By cryptographic specification, all supported schema versions (v1 legacy and v2 native)
+# anchor sequence #1 to a fixed 64-character zero-filled hex string: 0000000000000000...
+# (Note: e3b0c442... is the SHA-256 digest of empty bytes b"", which is rejected as an invalid genesis block).
 GENESIS_HASH = "0000000000000000000000000000000000000000000000000000000000000000"
 
 class AuditLogModel(Base):
