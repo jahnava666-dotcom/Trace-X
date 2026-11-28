@@ -4,12 +4,16 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+import sys
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(BASE_DIR))
+
+from app.core.config import settings
+from app.services.evidence_service import update_audit_checkpoint
 
 DB_PATH = Path(__file__).resolve().parent.parent / "data" / "tracex.db"
 VAULT_DIR = Path(__file__).resolve().parent.parent / "data" / "evidence_vault"
-CHECKPOINT_FILE = VAULT_DIR / "custody_checkpoint.json"
-
-SECRET_KEY = "tracex-forensic-secret-salt-key-2026"
 
 def migrate():
     print(f"[MIGRATION] Connecting to SQLite DB: {DB_PATH}")
@@ -50,36 +54,15 @@ def migrate():
 
     conn.commit()
 
-    # 3. Create or update independent signed checkpoint
-    cur.execute("SELECT sequence_number, curr_hash, created_at FROM audit_trail ORDER BY sequence_number DESC LIMIT 1")
+    # 3. Create or update independent signed checkpoint via authoritative service
+    cur.execute("SELECT sequence_number, curr_hash FROM audit_trail ORDER BY sequence_number DESC LIMIT 1")
     last_row = cur.fetchone()
     if last_row:
-        seq_num, head_hash, created_at = last_row
+        seq_num, head_hash = last_row
         seq_num = seq_num or 1
         head_hash = head_hash or "0"*64
-        checkpoint_time = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-        chain_id = "tracex-custody-ledger-main"
-        payload = f"{chain_id}:{seq_num}:{head_hash}:{checkpoint_time}"
-        sig = hmac.new(SECRET_KEY.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
-
-        checkpoint_data = {
-            "chain_id": chain_id,
-            "sequence_number": seq_num,
-            "head_hash": head_hash,
-            "checkpoint_created_at": checkpoint_time,
-            "signature_algorithm": "HMAC-SHA256",
-            "signature": sig,
-            "limitation_disclosure": (
-                "Notice: Local signed checkpoint provides defense against accidental database corruption "
-                "and local SQLite tampering, but shares filesystem access with system administrators. "
-                "For full off-site non-repudiation, external immutable WORM (Write Once Read Many) or "
-                "public ledger anchoring is required."
-            )
-        }
-        VAULT_DIR.mkdir(parents=True, exist_ok=True)
-        with open(CHECKPOINT_FILE, "w", encoding="utf-8") as f:
-            json.dump(checkpoint_data, f, indent=2)
-        print(f"  -> Generated signed audit checkpoint at {CHECKPOINT_FILE} (Seq: {seq_num}, Head: {head_hash[:16]}...)")
+        chk = update_audit_checkpoint(sequence_number=seq_num, head_hash=head_hash)
+        print(f"  -> Generated signed audit checkpoint (Seq: {seq_num}, Head: {head_hash[:16]}...)")
 
     conn.close()
     print("[MIGRATION] Migration complete and verified!")

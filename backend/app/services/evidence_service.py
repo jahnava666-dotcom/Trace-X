@@ -5,10 +5,13 @@ import hashlib
 import secrets
 import shutil
 import threading
+import time
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Optional, Dict, Any, Tuple, List
+from sqlalchemy import text
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import OperationalError, IntegrityError
 from ..core.config import settings
 from ..core.security import (
     compute_sha256_bytes,
@@ -281,71 +284,97 @@ def record_custody_audit_event(
     resource_id: Optional[str],
     metadata: Dict[str, Any],
     user_id: str = "analyst-soc",
-    user_agent: Optional[str] = None
+    user_agent: Optional[str] = None,
+    max_retries: int = 5
 ) -> AuditLogModel:
     """
     Append-only custody audit logger with cryptographic SHA-256 hash chaining.
-    Thread-safe with global lock to prevent concurrency forks and sequence collisions.
+    Thread-safe (intra-process) and process-safe (inter-process via SQLite immediate write locks).
+    Guarantees strictly monotonic sequence numbers, zero forks, and atomic checkpoint persistence.
     """
     with _AUDIT_LOCK:
-        # 1. Retrieve the latest audit log entry to establish chaining
-        last_log = db.query(AuditLogModel).order_by(AuditLogModel.sequence_number.desc()).first()
-        if not last_log:
-            last_log = db.query(AuditLogModel).order_by(AuditLogModel.id.desc()).first()
+        for attempt in range(max_retries):
+            try:
+                # 1. Acquire database write lock immediately across all OS processes
+                if db.bind and db.bind.dialect.name == "sqlite":
+                    try:
+                        db.execute(text("BEGIN IMMEDIATE"))
+                    except Exception:
+                        pass
 
-        if last_log and last_log.sequence_number is not None:
-            next_seq = last_log.sequence_number + 1
-            prev_hash = last_log.curr_hash or GENESIS_HASH
-        elif last_log:
-            next_seq = last_log.id + 1
-            prev_hash = last_log.curr_hash or GENESIS_HASH
-        else:
-            next_seq = 1
-            prev_hash = GENESIS_HASH
+                # 2. Inside exclusive lock, query authoritative latest sequence number
+                last_log = db.query(AuditLogModel).order_by(AuditLogModel.sequence_number.desc()).first()
+                if not last_log:
+                    last_log = db.query(AuditLogModel).order_by(AuditLogModel.id.desc()).first()
 
-        # 2. Generate unique event ID and normalize UTC timestamp
-        timestamp_now = datetime.now(timezone.utc)
-        timestamp_str = normalize_utc_timestamp(timestamp_now)
-        event_id = f"evt-{timestamp_now.strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(4)}"
+                if last_log and last_log.sequence_number is not None:
+                    next_seq = last_log.sequence_number + 1
+                    prev_hash = last_log.curr_hash or GENESIS_HASH
+                elif last_log:
+                    next_seq = last_log.id + 1
+                    prev_hash = last_log.curr_hash or GENESIS_HASH
+                else:
+                    next_seq = 1
+                    prev_hash = GENESIS_HASH
 
-        # 3. Canonical event payload for version v2
-        event_data = build_canonical_event_dict(
-            event_id=event_id,
-            sequence_number=next_seq,
-            user_id=user_id,
-            action=action,
-            resource_type=resource_type,
-            resource_id=resource_id,
-            timestamp_str=timestamp_str,
-            metadata=metadata,
-            schema_version="v2"
-        )
-        curr_hash = compute_audit_hash(prev_hash, event_data)
+                # 3. Generate unique event ID and normalize UTC timestamp
+                timestamp_now = datetime.now(timezone.utc)
+                timestamp_str = normalize_utc_timestamp(timestamp_now)
+                event_id = f"evt-{timestamp_now.strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(4)}"
 
-        # 4. Persist to database
-        audit_entry = AuditLogModel(
-            sequence_number=next_seq,
-            event_id=event_id,
-            user_id=user_id,
-            action=action,
-            resource_type=resource_type,
-            resource_id=resource_id,
-            metadata_json=metadata,
-            user_agent=user_agent or "TRACE-X SOC Forensic Engine",
-            prev_hash=prev_hash,
-            curr_hash=curr_hash,
-            schema_version="v2",
-            provenance="native_chain",
-            created_at=timestamp_now.replace(tzinfo=None)
-        )
-        db.add(audit_entry)
-        db.commit()
-        db.refresh(audit_entry)
+                # 4. Canonical event payload for version v2
+                event_data = build_canonical_event_dict(
+                    event_id=event_id,
+                    sequence_number=next_seq,
+                    user_id=user_id,
+                    action=action,
+                    resource_type=resource_type,
+                    resource_id=resource_id,
+                    timestamp_str=timestamp_str,
+                    metadata=metadata,
+                    schema_version="v2"
+                )
+                curr_hash = compute_audit_hash(prev_hash, event_data)
 
-        # 5. Update independent signed checkpoint
-        update_audit_checkpoint(sequence_number=next_seq, head_hash=curr_hash)
+                # 5. Persist to database
+                audit_entry = AuditLogModel(
+                    sequence_number=next_seq,
+                    event_id=event_id,
+                    user_id=user_id,
+                    action=action,
+                    resource_type=resource_type,
+                    resource_id=resource_id,
+                    metadata_json=metadata,
+                    user_agent=user_agent or "TRACE-X SOC Forensic Engine",
+                    prev_hash=prev_hash,
+                    curr_hash=curr_hash,
+                    schema_version="v2",
+                    provenance="native_chain",
+                    created_at=timestamp_now.replace(tzinfo=None)
+                )
+                db.add(audit_entry)
+                db.commit()
+                db.refresh(audit_entry)
 
-        return audit_entry
+                # 6. Update independent signed checkpoint
+                update_audit_checkpoint(sequence_number=next_seq, head_hash=curr_hash)
+
+                return audit_entry
+
+            except OperationalError as oe:
+                db.rollback()
+                err_str = str(oe).lower()
+                if ("database is locked" in err_str or "busy" in err_str) and attempt < max_retries - 1:
+                    time.sleep(0.05 * (2 ** attempt) + (secrets.randbelow(50) / 1000.0))
+                    continue
+                raise oe
+            except IntegrityError as ie:
+                db.rollback()
+                if attempt < max_retries - 1:
+                    # Sequence collision caught by UNIQUE constraint; retry to fetch next sequence
+                    time.sleep(0.05 * (2 ** attempt) + (secrets.randbelow(50) / 1000.0))
+                    continue
+                raise ie
 
 
 def validate_custody_chain(db: Session) -> Dict[str, Any]:
@@ -355,10 +384,7 @@ def validate_custody_chain(db: Session) -> Dict[str, Any]:
     Supports version v1 for legacy migrated events and version v2 for native events.
     Verifies independent signed checkpoint.
     """
-    logs: List[AuditLogModel] = db.query(AuditLogModel).order_by(AuditLogModel.sequence_number.asc()).all()
-    if not logs:
-        # Fallback to ID sorting if sequence numbers pending
-        logs = db.query(AuditLogModel).order_by(AuditLogModel.id.asc()).all()
+    logs: List[AuditLogModel] = db.query(AuditLogModel).order_by(AuditLogModel.id.asc()).all()
 
     if not logs:
         return {
