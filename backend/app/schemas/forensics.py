@@ -59,11 +59,21 @@ class ForensicTimelineEvent(BaseModel):
 class ThreatIntelligenceIndicator(BaseModel):
     id: Optional[str] = None
     indicator: str
-    type: str  # 'Domain' | 'IP' | 'URL' | 'Attachment' | 'SHA-256'
-    reputation: str  # 'Clean' | 'Suspicious' | 'Malicious'
-    details: str
-    confidence: int
-    firstSeen: str
+    type: str  # 'Domain' | 'IP' | 'IPv4' | 'IPv6' | 'URL' | 'Attachment' | 'SHA-256'
+    reputation: str  # 'Confirmed Malicious' | 'Suspicious' | 'Informational' | 'Benign Infrastructure' | 'Unknown' | 'Clean' | 'Malicious'
+    details: Optional[str] = ""
+    confidence: Optional[int] = 85
+    firstSeen: Optional[str] = None
+    severity: Optional[str] = None
+    source: Optional[str] = None
+    lastObserved: Optional[str] = None
+    evidence: Optional[str] = None
+    explanation: Optional[str] = None
+    caseId: Optional[str] = None
+    isDemo: Optional[bool] = False
+    isLiveProvider: Optional[bool] = False
+    stale: Optional[bool] = False
+    metadata: Optional[Dict[str, Any]] = None
 
 class AttachmentIOC(BaseModel):
     filename: str
@@ -217,6 +227,19 @@ class GeneratedReport(BaseModel):
     format: str  # 'PDF' | 'JSON' | 'STIX 2.1'
     summary: str
     content: Optional[str] = None
+    isDemo: Optional[bool] = False
+    isoCreatedAt: Optional[str] = None
+
+class ReportDetailResponse(BaseModel):
+    report: GeneratedReport
+    case: Optional[Dict[str, Any]] = None
+
+class SyncFeedResponse(BaseModel):
+    status: str  # 'OK' | 'NOT_CONFIGURED' | 'PARTIAL'
+    message: str
+    providers: Dict[str, str]
+    localTelemetrySynced: int
+    totalIndicators: int
 
 class EvidenceItem(BaseModel):
     id: str
@@ -250,8 +273,14 @@ class VerifyHashRequest(BaseModel):
 class CreateIndicatorRequest(BaseModel):
     indicator_type: str
     indicator_value: str
-    risk_level: str
-    case_id: Optional[str] = "CASE-1024"
+    risk_level: Optional[str] = None
+    reputation: Optional[str] = None
+    source: Optional[str] = "Manual Entry"
+    evidence: Optional[str] = None
+    details: Optional[str] = None
+    confidence: Optional[int] = 85
+    severity: Optional[str] = None
+    case_id: Optional[str] = None
     metadata: Optional[Dict[str, Any]] = None
 
 class UpdateStatusRequest(BaseModel):

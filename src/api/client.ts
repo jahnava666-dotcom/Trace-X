@@ -265,43 +265,80 @@ export const apiClient = {
   },
 
   // GET /api/threat-intelligence
-  getThreatIntelligence: async (search?: string, type?: string): Promise<ThreatIntelligenceIndicator[]> => {
+  getThreatIntelligence: async (filterOptions?: {
+    search?: string;
+    type?: string;
+    view?: string;
+    reputation?: string;
+    caseId?: string;
+  }): Promise<ThreatIntelligenceIndicator[]> => {
     try {
       const params = new URLSearchParams();
-      if (search) params.append('search', search);
-      if (type && type !== 'All') params.append('type', type);
+      if (filterOptions?.search) params.append('search', filterOptions.search.trim());
+      if (filterOptions?.type && filterOptions.type !== 'All') params.append('type', filterOptions.type);
+      if (filterOptions?.view) params.append('view', filterOptions.view);
+      if (filterOptions?.reputation && filterOptions.reputation !== 'All') params.append('reputation', filterOptions.reputation);
+      if (filterOptions?.caseId) params.append('case_id', filterOptions.caseId);
 
       const url = `${API_BASE_URL}/api/threat-intelligence${params.toString() ? `?${params.toString()}` : ''}`;
       const res = await fetch(url);
       if (res.ok) {
         const data = await res.json();
-        if (data && data.length > 0) return data;
+        if (Array.isArray(data)) return data;
       }
     } catch (err) {
       console.warn('[TRACE-X] Failed to fetch threat intel from API:', err);
     }
-    return CASE_1024.threatIntel;
+    return [];
   },
 
   // POST /api/threat-intelligence
   addThreatIndicator: async (indicator: {
     indicator_type: string;
     indicator_value: string;
-    risk_level: string;
+    risk_level?: string;
+    reputation?: string;
+    source?: string;
+    evidence?: string;
+    details?: string;
+    confidence?: number;
+    severity?: string;
     case_id?: string;
     metadata?: Record<string, any>;
-  }): Promise<ThreatIntelligenceIndicator | null> => {
-    try {
-      const res = await fetch(`${API_BASE_URL}/api/threat-intelligence`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(indicator)
-      });
-      if (res.ok) return await res.json();
-    } catch (err) {
-      console.warn('[TRACE-X] Failed to add threat indicator:', err);
+  }): Promise<ThreatIntelligenceIndicator> => {
+    const res = await fetch(`${API_BASE_URL}/api/threat-intelligence`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(indicator)
+    });
+    if (!res.ok) {
+      let errDetail = `HTTP ${res.status}`;
+      try {
+        const errJson = await res.json();
+        if (errJson?.detail) errDetail = errJson.detail;
+      } catch {
+        errDetail = res.statusText || errDetail;
+      }
+      throw new Error(errDetail);
     }
-    return null;
+    return await res.json();
+  },
+
+  // POST /api/threat-intelligence/sync
+  syncThreatIntelligence: async (syncLocal: boolean = true): Promise<{
+    status: string;
+    message: string;
+    providers: Record<string, string>;
+    localTelemetrySynced: number;
+    totalIndicators: number;
+  }> => {
+    const res = await fetch(`${API_BASE_URL}/api/threat-intelligence/sync?sync_local=${syncLocal}`, {
+      method: 'POST'
+    });
+    if (!res.ok) {
+      throw new Error(`Feed sync failed with status ${res.status}`);
+    }
+    return await res.json();
   },
 
   // GET /api/geolocation?ip=...
@@ -424,17 +461,76 @@ export const apiClient = {
   },
 
   // GET /api/reports
-  getReports: async (): Promise<GeneratedReport[]> => {
+  getReports: async (options?: {
+    search?: string;
+    threat_level?: string;
+    format?: string;
+    view?: string;
+    date_range?: string;
+    sort?: string;
+  }): Promise<GeneratedReport[]> => {
     try {
-      const res = await fetch(`${API_BASE_URL}/api/reports`);
+      const params = new URLSearchParams();
+      if (options?.search) params.append('search', options.search.trim());
+      if (options?.threat_level && options.threat_level !== 'All') params.append('threat_level', options.threat_level);
+      if (options?.format && options.format !== 'All') params.append('format', options.format);
+      if (options?.view) params.append('view', options.view);
+      if (options?.date_range && options.date_range !== 'all') params.append('date_range', options.date_range);
+      if (options?.sort) params.append('sort', options.sort);
+
+      const url = `${API_BASE_URL}/api/reports${params.toString() ? `?${params.toString()}` : ''}`;
+      const res = await fetch(url);
       if (res.ok) {
         const data = await res.json();
-        if (data && data.length > 0) return data;
+        if (Array.isArray(data)) return data;
       }
-    } catch {
-      // fallback
+    } catch (err) {
+      console.warn('[TRACE-X] Error fetching reports:', err);
     }
-    return MOCK_REPORTS;
+    return [];
+  },
+
+  // GET /api/reports/:reportId
+  getReportDetail: async (reportId: string): Promise<{
+    report: GeneratedReport;
+    case?: EmailInvestigationCase | null;
+  } | null> => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/reports/${encodeURIComponent(reportId)}`);
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch (err) {
+      console.warn(`[TRACE-X] Error fetching report ${reportId}:`, err);
+    }
+    return null;
+  },
+
+  // GET /api/cases/export-csv
+  exportInvestigationsCsv: async (view: 'operational' | 'archive' = 'operational'): Promise<boolean> => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/cases/export-csv?view=${view}`);
+      if (!res.ok) throw new Error(`Export failed with status ${res.status}`);
+      const blob = await res.blob();
+      const contentDisposition = res.headers.get('Content-Disposition');
+      let targetFilename = `TRACE-X_Investigations_Export_${new Date().toISOString().split('T')[0]}.csv`;
+      if (contentDisposition) {
+        const match = contentDisposition.match(/filename="?([^";]+)"?/);
+        if (match && match[1]) targetFilename = match[1];
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = targetFilename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      return true;
+    } catch (err) {
+      console.warn('[TRACE-X] Error downloading CSV export:', err);
+      return false;
+    }
   },
 
   // GET /api/reports/:reportId/download

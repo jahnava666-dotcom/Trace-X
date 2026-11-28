@@ -370,6 +370,7 @@ export const App: React.FC = () => {
               <ThreatIntelView
                 indicators={activeCase.threatIntel}
                 onRefresh={loadData}
+                onSelectCase={handleSelectCaseById}
               />
             )}
 
@@ -377,6 +378,7 @@ export const App: React.FC = () => {
               <ReportsView
                 reports={reportsList}
                 cases={casesList}
+                onSelectCase={handleSelectCaseById}
               />
             )}
 

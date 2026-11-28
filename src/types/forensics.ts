@@ -139,11 +139,21 @@ export interface ForensicTimelineEvent {
 export interface ThreatIntelligenceIndicator {
   id?: string;
   indicator: string;
-  type: 'Domain' | 'IP' | 'URL' | 'Attachment' | 'SHA-256';
-  reputation: 'Clean' | 'Suspicious' | 'Malicious';
+  type: 'Domain' | 'IP' | 'IPv4' | 'IPv6' | 'URL' | 'Attachment' | 'SHA-256' | string;
+  reputation: 'Confirmed Malicious' | 'Suspicious' | 'Informational' | 'Benign Infrastructure' | 'Unknown' | 'Clean' | 'Malicious' | string;
   details: string;
   confidence: number;
   firstSeen: string;
+  severity?: 'Critical' | 'High' | 'Medium' | 'Low' | string;
+  source?: string;
+  lastObserved?: string;
+  evidence?: string;
+  explanation?: string;
+  caseId?: string;
+  isDemo?: boolean;
+  isLiveProvider?: boolean;
+  stale?: boolean;
+  metadata?: Record<string, any>;
 }
 
 export interface IOCCollection {
@@ -399,6 +409,9 @@ export interface GeneratedReport {
   author: string;
   format: 'PDF' | 'JSON' | 'STIX 2.1' | 'CSV' | 'TXT';
   summary: string;
+  content?: string;
+  isDemo?: boolean;
+  isoCreatedAt?: string;
 }
 
 export interface ValidatedIocItem {

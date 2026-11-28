@@ -1,6 +1,8 @@
+import csv
+import io
 from datetime import datetime
-from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from typing import List, Optional, Any
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 from sqlalchemy import or_, desc, asc
 from ...db.session import get_db
@@ -312,6 +314,103 @@ def create_investigation_case(
     db.commit()
     db.refresh(new_case)
     return new_case.to_dict()
+
+def sanitize_csv_cell(val: Any) -> str:
+    """
+    Sanitize cell value to prevent CSV Formula / DDE Injection.
+    Any string beginning with =, +, -, @, \\t, or \\r will be prefixed with a single quote.
+    """
+    if val is None:
+        return ""
+    s = str(val).strip()
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return f"'{s}"
+    return s
+
+@router.get("/cases/export-csv")
+def export_cases_csv(
+    view: Optional[str] = Query("operational", description="operational (hide demo) | archive (all)"),
+    db: Session = Depends(get_db)
+):
+    """
+    Export all investigation cases as RFC-4180 compliant CSV.
+    Strictly prevents CSV Formula / DDE Injection by prefixing leading =, +, -, @, \\t, \\r characters.
+    """
+    demo_case_ids = {"CASE-1024", "CASE-DOWNLOAD-TEST", "CASE-TEST-1"}
+    query = db.query(CaseModel)
+    if view != "archive" and view != "all":
+        query = query.filter(
+            ~CaseModel.case_id.in_(list(demo_case_ids)),
+            CaseModel.is_simulated_demo == False,
+            ~CaseModel.case_id.ilike("%demo%"),
+            ~CaseModel.case_id.ilike("%test%")
+        )
+    query = query.order_by(desc(CaseModel.created_at))
+    cases = query.all()
+
+    from ...models.report import ReportModel
+    reports = db.query(ReportModel).all()
+    case_to_report = {r.case_id: r.report_id for r in reports}
+
+    output = io.StringIO()
+    writer = csv.writer(output, dialect='excel', quoting=csv.QUOTE_MINIMAL)
+
+    headers = [
+        "Case ID",
+        "Report ID",
+        "Date",
+        "Received Time",
+        "Sender",
+        "Subject",
+        "Threat Verdict",
+        "Risk Score",
+        "Status",
+        "Assigned Analyst",
+        "Origin IP",
+        "Origin Country",
+        "SPF Status",
+        "DKIM Status",
+        "DMARC Status"
+    ]
+    writer.writerow(headers)
+
+    for c in cases:
+        c_dict = c.to_dict()
+        primary_infra = c_dict.get("primaryInfrastructure") or {}
+        auth = c_dict.get("auth") or {}
+        report_id = case_to_report.get(c.case_id, "N/A")
+
+        row = [
+            sanitize_csv_cell(c.case_id),
+            sanitize_csv_cell(report_id),
+            sanitize_csv_cell(c.date),
+            sanitize_csv_cell(c.received_time),
+            sanitize_csv_cell(c.from_address or c.email),
+            sanitize_csv_cell(c.subject),
+            sanitize_csv_cell(c.verdict),
+            sanitize_csv_cell(c.risk_score),
+            sanitize_csv_cell(c.status),
+            sanitize_csv_cell(c.assigned_analyst),
+            sanitize_csv_cell(primary_infra.get("ip")),
+            sanitize_csv_cell(primary_infra.get("country")),
+            sanitize_csv_cell(auth.get("spf", {}).get("status", "N/A")),
+            sanitize_csv_cell(auth.get("dkim", {}).get("status", "N/A")),
+            sanitize_csv_cell(auth.get("dmarc", {}).get("status", "N/A"))
+        ]
+        writer.writerow(row)
+
+    csv_data = output.getvalue()
+    timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+    filename = f"TRACE-X_Investigations_Export_{timestamp}.csv"
+
+    return Response(
+        content=csv_data.encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Content-Type": "text/csv; charset=utf-8"
+        }
+    )
 
 @router.get("/cases/{case_id}")
 def get_investigation_case(

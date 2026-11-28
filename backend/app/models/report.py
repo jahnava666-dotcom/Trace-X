@@ -17,6 +17,11 @@ class ReportModel(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
     def to_dict(self):
+        is_demo = bool(
+            self.case_id in ("CASE-1024", "CASE-DOWNLOAD-TEST", "CASE-TEST-1")
+            or "demo" in (self.case_id or "").lower()
+            or "test" in (self.case_id or "").lower()
+        )
         return {
             "reportId": self.report_id,
             "caseId": self.case_id,
@@ -24,7 +29,10 @@ class ReportModel(Base):
             "threatLevel": self.threat_level,
             "riskScore": self.risk_score,
             "createdAt": self.created_at.strftime("%b %d, %Y %H:%M") if self.created_at else "Just now",
+            "isoCreatedAt": self.created_at.isoformat() if self.created_at else None,
             "author": self.author,
             "format": self.format,
-            "summary": self.summary
+            "summary": self.summary,
+            "content": self.content,
+            "isDemo": is_demo
         }
