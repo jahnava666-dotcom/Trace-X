@@ -6,6 +6,7 @@ from .report import ReportModel
 from .gmail import GmailAccountModel, GmailSyncedMessageModel, GmailSyncLogModel
 from .auth import RevokedTokenModel, OAuthStateModel, SingleUseAuthCodeModel
 from .settings import UserSettingsModel
+from .notification_outbox import NotificationOutboxModel
 
 __all__ = [
     "CaseModel",
@@ -19,5 +20,6 @@ __all__ = [
     "RevokedTokenModel",
     "OAuthStateModel",
     "SingleUseAuthCodeModel",
-    "UserSettingsModel"
+    "UserSettingsModel",
+    "NotificationOutboxModel"
 ]

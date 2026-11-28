@@ -1068,6 +1068,7 @@ export const apiClient = {
     message?: string;
     settings?: UserSettings;
     providers?: SettingsProviders;
+    deliveryStatus?: DeliveryStatus;
   }> => {
     try {
       const res = await authFetch(`${API_BASE_URL}/api/settings`, {
@@ -1109,8 +1110,42 @@ export const apiClient = {
         email: email || ''
       };
     }
+  },
+
+  // POST /api/settings/test-notification
+  sendTestNotification: async (email?: string): Promise<{
+    status: 'SUCCESS' | 'NOT_CONFIGURED' | 'DELIVERY_ERROR';
+    message: string;
+    recipient?: string;
+    notificationId?: string;
+    providerMessageId?: string;
+  }> => {
+    try {
+      const res = await authFetch(`${API_BASE_URL}/api/settings/test-notification`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email })
+      });
+      const data = await res.json();
+      return data;
+    } catch (err) {
+      return {
+        status: 'DELIVERY_ERROR',
+        message: err instanceof Error ? err.message : 'Network error sending test notification',
+        recipient: email
+      };
+    }
   }
 };
+
+export interface DeliveryStatus {
+  emailAlerts: 'ENABLED' | 'DISABLED' | 'NOT CONFIGURED' | 'DELIVERY ERROR' | 'IDLE' | 'SENT' | 'RETRY SCHEDULED';
+  criticalAlerts: 'ENABLED' | 'DISABLED' | 'NOT CONFIGURED' | 'DELIVERY ERROR' | 'IDLE' | 'SENT' | 'RETRY SCHEDULED';
+  digestLastError?: string | null;
+  criticalLastError?: string | null;
+  lastTestStatus?: string;
+  lastTestError?: string | null;
+}
 
 export interface UserSettings {
   userId: string;
@@ -1133,6 +1168,7 @@ export interface SettingsProviders {
 export interface UserSettingsResponse {
   settings: UserSettings;
   providers: SettingsProviders;
+  deliveryStatus?: DeliveryStatus;
   success?: boolean;
   message?: string;
 }

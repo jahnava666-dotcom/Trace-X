@@ -112,6 +112,17 @@ class Settings:
     GMAIL_AUTO_SYNC_INTERVAL_SECONDS: int = int(os.getenv("GMAIL_AUTO_SYNC_INTERVAL_SECONDS", "300"))
     GMAIL_DEFAULT_SYNC_HOURS: int = int(os.getenv("GMAIL_DEFAULT_SYNC_HOURS", "48"))
 
+    # SMTP Notification Delivery Service (TLS-enabled email dispatch)
+    SMTP_HOST: str = os.getenv("SMTP_HOST", "")
+    SMTP_PORT: int = int(os.getenv("SMTP_PORT", "587"))
+    SMTP_USERNAME: str = os.getenv("SMTP_USERNAME", "")
+    SMTP_PASSWORD: str = os.getenv("SMTP_PASSWORD", "")
+    SMTP_FROM_EMAIL: str = os.getenv("SMTP_FROM_EMAIL", "")
+    SMTP_USE_TLS: bool = os.getenv("SMTP_USE_TLS", "true").lower() in ("true", "1", "yes")
+    SMTP_USE_SSL: bool = os.getenv("SMTP_USE_SSL", "false").lower() in ("true", "1", "yes")
+    SMTP_TIMEOUT_SECONDS: float = float(os.getenv("SMTP_TIMEOUT_SECONDS", "10.0"))
+    FRONTEND_URL: str = os.getenv("FRONTEND_URL", "http://localhost:5173")
+
     def get_active_provider_name(self) -> Optional[str]:
         """Return the identifier of the primary configured AI provider, or None."""
         if self.AI_PROVIDER_OVERRIDE:

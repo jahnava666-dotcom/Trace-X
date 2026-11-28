@@ -17,6 +17,7 @@ from ..models.case import CaseModel
 from ..models.audit import AuditLogModel
 from .email_parser import parse_and_analyze_email
 from .evidence_service import store_evidence_file
+from .notification_service import NotificationService
 
 # Google OAuth Constants
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -279,6 +280,7 @@ class GmailService:
         genuine_count = 0
         review_count = 0
         warnings_list = []
+        imported_case_summaries: List[Dict[str, Any]] = []
 
         try:
             token = await GmailService.get_valid_access_token(account, db)
@@ -494,6 +496,18 @@ class GmailService:
                         )
                         db.add(synced_msg)
                         imported += 1
+                        imported_case_summaries.append(case_dict)
+
+                        # Real-time Critical Threat Notification Trigger (Strictly risk_score > 80)
+                        if case_dict.get("riskScore", 0) > 80:
+                            try:
+                                NotificationService.queue_critical_threat_alert(
+                                    db=db,
+                                    case_data=case_dict,
+                                    user_id=account.user_id
+                                )
+                            except Exception as alert_err:
+                                print(f"[TRACE-X Gmail Sync Alert Warning] {alert_err}")
                     except Exception as msg_err:
                         db.rollback()
                         warn = f"Failed processing message {gmail_msg_id}: {str(msg_err)}"
@@ -548,6 +562,24 @@ class GmailService:
                 ))
 
                 db.commit()
+
+                # Trigger Consolidated Email Digest Notification if newly triaged emails exist
+                if imported > 0:
+                    try:
+                        NotificationService.queue_batch_digest(
+                            db=db,
+                            sync_stats={
+                                "imported": imported,
+                                "spam_count": spam_count,
+                                "genuine_count": genuine_count,
+                                "review_count": review_count
+                            },
+                            user_id=account.user_id,
+                            case_summaries=imported_case_summaries,
+                            sync_id=f"sync_{sync_log.id if hasattr(sync_log, 'id') else start_time.strftime('%Y%m%d%H%M%S')}"
+                        )
+                    except Exception as digest_err:
+                        print(f"[TRACE-X Gmail Sync Digest Warning] {digest_err}")
 
                 # Calculate cumulative mailbox totals for this account
                 base_q = db.query(GmailSyncedMessageModel).filter(GmailSyncedMessageModel.account_id == account.id)

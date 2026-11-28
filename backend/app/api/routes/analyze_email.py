@@ -12,6 +12,7 @@ from ...models.case import CaseModel
 from ...models.audit import AuditLogModel
 from ...models.threat_intel import ThreatIndicatorModel
 from ...models.settings import UserSettingsModel
+from ...services.notification_service import NotificationService
 from .gmail import get_current_user_id
 
 router = APIRouter(tags=["Email Analysis"])
@@ -214,6 +215,17 @@ async def analyze_email_endpoint(
     )
     db.add(audit)
     db.commit()
+
+    # 8. Real-time Critical Threat Notification Trigger (Strictly risk_score > 80)
+    if case_dict.get("riskScore", 0) > 80:
+        try:
+            NotificationService.queue_critical_threat_alert(
+                db=db,
+                case_data=case_dict,
+                user_id=current_user_id
+            )
+        except Exception as alert_err:
+            print(f"[TRACE-X Notification Warning] Critical threat dispatch notice: {alert_err}")
 
     return case_dict
 

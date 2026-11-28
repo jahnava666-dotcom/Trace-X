@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { User, Bell, Palette, Sliders, Check, KeyRound, Loader2, AlertTriangle, ShieldCheck } from 'lucide-react';
+import { User, Bell, Palette, Sliders, Check, KeyRound, Loader2, AlertTriangle, ShieldCheck, Send, Info } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { apiClient, SettingsProviders } from '../../api/client';
+import { apiClient, SettingsProviders, DeliveryStatus } from '../../api/client';
 
 export const SettingsView: React.FC = () => {
   const { user, profile, updateProfileName } = useAuth();
@@ -31,6 +31,14 @@ export const SettingsView: React.FC = () => {
     criticalAlerts: 'NOT_CONFIGURED',
     passwordReset: 'NOT_CONFIGURED'
   });
+
+  const [deliveryStatus, setDeliveryStatus] = useState<DeliveryStatus | null>(null);
+  const [sendingTest, setSendingTest] = useState(false);
+  const [testResult, setTestResult] = useState<{
+    status: 'idle' | 'SUCCESS' | 'NOT_CONFIGURED' | 'DELIVERY_ERROR';
+    message: string;
+    recipient?: string;
+  }>({ status: 'idle', message: '' });
 
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -62,6 +70,9 @@ export const SettingsView: React.FC = () => {
 
       if (res.providers) {
         setProviders(res.providers);
+      }
+      if (res.deliveryStatus) {
+        setDeliveryStatus(res.deliveryStatus);
       }
     });
 
@@ -128,6 +139,9 @@ export const SettingsView: React.FC = () => {
       if (res.providers) {
         setProviders(res.providers);
       }
+      if (res.deliveryStatus) {
+        setDeliveryStatus(res.deliveryStatus);
+      }
 
       setSaved(true);
       setTimeout(() => setSaved(false), 2500);
@@ -164,6 +178,63 @@ export const SettingsView: React.FC = () => {
     } finally {
       setResettingPw(false);
     }
+  };
+
+  const handleSendTestNotification = async () => {
+    setSendingTest(true);
+    setTestResult({ status: 'idle', message: '' });
+
+    try {
+      const res = await apiClient.sendTestNotification(email);
+      setTestResult({
+        status: res.status,
+        message: res.message,
+        recipient: res.recipient
+      });
+
+      // Refresh settings & delivery statuses from backend
+      const latest = await apiClient.getSettings();
+      if (latest) {
+        if (latest.providers) setProviders(latest.providers);
+        if (latest.deliveryStatus) setDeliveryStatus(latest.deliveryStatus);
+      }
+    } catch (err) {
+      setTestResult({
+        status: 'DELIVERY_ERROR',
+        message: err instanceof Error ? err.message : 'Failed to dispatch test notification'
+      });
+    } finally {
+      setSendingTest(false);
+    }
+  };
+
+  const getNotificationBadge = (
+    providerStatus: 'CONFIGURED' | 'NOT_CONFIGURED',
+    enabled: boolean,
+    delStatus?: string
+  ) => {
+    if (providerStatus === 'NOT_CONFIGURED') {
+      return {
+        label: 'NOT CONFIGURED',
+        badgeClass: 'bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+      };
+    }
+    if (delStatus === 'DELIVERY ERROR') {
+      return {
+        label: 'DELIVERY ERROR',
+        badgeClass: 'bg-rose-100 text-rose-800 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
+      };
+    }
+    if (enabled) {
+      return {
+        label: 'ENABLED',
+        badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+      };
+    }
+    return {
+      label: 'DISABLED',
+      badgeClass: 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
+    };
   };
 
   return (
@@ -284,74 +355,146 @@ export const SettingsView: React.FC = () => {
       </div>
 
       {/* Notifications Section */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-          <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3 dark:border-slate-800">
+          <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
             <Bell className="w-4 h-4 text-amber-500" />
             <span>Notification Alerts</span>
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleSendTestNotification}
+              disabled={sendingTest}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 transition-colors cursor-pointer disabled:opacity-60 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800"
+            >
+              {sendingTest ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Send className="w-3.5 h-3.5" />
+              )}
+              <span>{sendingTest ? 'Dispatching...' : 'Send Test Notification'}</span>
+            </button>
+
             {providers.emailAlerts === 'NOT_CONFIGURED' && (
-              <span className="text-[10px] font-mono font-bold bg-amber-100 text-amber-800 px-2 py-0.5 rounded border border-amber-200">
+              <span className="text-[10px] font-mono font-bold bg-amber-100 text-amber-800 px-2 py-0.5 rounded border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800">
                 PROVIDER UNCONFIGURED
               </span>
             )}
           </div>
         </div>
 
-        <div className="space-y-3 text-xs">
-          <div className="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-100">
+        {/* Test Notification Feedback Banner */}
+        {testResult.status !== 'idle' && (
+          <div
+            className={`p-3 rounded-xl border text-xs flex items-start gap-2.5 animate-in fade-in ${
+              testResult.status === 'SUCCESS'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900 dark:bg-emerald-950/30 dark:border-emerald-800 dark:text-emerald-300'
+                : testResult.status === 'NOT_CONFIGURED'
+                ? 'bg-amber-50 border-amber-200 text-amber-900 dark:bg-amber-950/30 dark:border-amber-800 dark:text-amber-300'
+                : 'bg-rose-50 border-rose-200 text-rose-900 dark:bg-rose-950/30 dark:border-rose-800 dark:text-rose-300'
+            }`}
+          >
+            {testResult.status === 'SUCCESS' ? (
+              <ShieldCheck className="w-4 h-4 text-emerald-600 mt-0.5 shrink-0" />
+            ) : testResult.status === 'NOT_CONFIGURED' ? (
+              <Info className="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-rose-600 mt-0.5 shrink-0" />
+            )}
             <div className="space-y-0.5">
-              <div className="flex items-center gap-2">
-                <span className="font-semibold text-slate-800">Email Alerts</span>
-                {providers.emailAlerts === 'NOT_CONFIGURED' && (
-                  <span className="text-[9px] font-mono font-semibold px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 border border-amber-200">
-                    NOT CONFIGURED
-                  </span>
-                )}
+              <div className="font-bold">
+                {testResult.status === 'SUCCESS'
+                  ? 'SMTP Delivery Accepted'
+                  : testResult.status === 'NOT_CONFIGURED'
+                  ? 'Delivery Provider Unconfigured'
+                  : 'SMTP Delivery Failure'}
               </div>
-              <div className="text-slate-500 text-[11px]">Receive digest notifications when new email files are triaged.</div>
+              <div className="text-[11px] leading-relaxed">{testResult.message}</div>
+              {testResult.recipient && (
+                <div className="text-[10px] font-mono text-slate-500 mt-1">Recipient: {testResult.recipient}</div>
+              )}
             </div>
-            <button
-              onClick={() => setEmailAlerts(!emailAlerts)}
-              className={`w-11 h-6 flex items-center rounded-full p-1 transition-colors cursor-pointer ${
-                emailAlerts ? 'bg-blue-600' : 'bg-slate-300'
-              }`}
-            >
-              <div
-                className={`bg-white w-4 h-4 rounded-full shadow-md transform transition-transform ${
-                  emailAlerts ? 'translate-x-5' : 'translate-x-0'
-                }`}
-              />
-            </button>
           </div>
+        )}
 
-          <div className="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-100">
-            <div className="space-y-0.5">
-              <div className="flex items-center gap-2">
-                <span className="font-semibold text-slate-800">Critical Threat Alerts</span>
-                {providers.criticalAlerts === 'NOT_CONFIGURED' && (
-                  <span className="text-[9px] font-mono font-semibold px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 border border-amber-200">
-                    NOT CONFIGURED
-                  </span>
-                )}
+        <div className="space-y-3 text-xs">
+          {/* Email Alerts Item */}
+          {(() => {
+            const badge = getNotificationBadge(providers.emailAlerts, emailAlerts, deliveryStatus?.emailAlerts);
+            return (
+              <div className="flex items-center justify-between p-3.5 rounded-xl bg-slate-50 border border-slate-100 dark:bg-slate-800/50 dark:border-slate-800">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">Email Alerts</span>
+                    <span className={`text-[9px] font-mono font-bold px-2 py-0.5 rounded border ${badge.badgeClass}`}>
+                      {badge.label}
+                    </span>
+                  </div>
+                  <div className="text-slate-500 dark:text-slate-400 text-[11px]">
+                    Receive digest notifications when new email files are triaged.
+                  </div>
+                  {deliveryStatus?.emailAlerts === 'DELIVERY ERROR' && deliveryStatus?.digestLastError && (
+                    <div className="text-[10px] text-rose-600 font-mono mt-0.5">
+                      Last error: {deliveryStatus.digestLastError}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEmailAlerts(!emailAlerts)}
+                  className={`w-11 h-6 flex items-center rounded-full p-1 transition-colors cursor-pointer shrink-0 ${
+                    emailAlerts ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
+                  }`}
+                >
+                  <div
+                    className={`bg-white w-4 h-4 rounded-full shadow-md transform transition-transform ${
+                      emailAlerts ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
               </div>
-              <div className="text-slate-500 text-[11px]">Immediately page on-duty SOC analyst when risk score exceeds 80/100.</div>
-            </div>
-            <button
-              onClick={() => setCriticalAlerts(!criticalAlerts)}
-              className={`w-11 h-6 flex items-center rounded-full p-1 transition-colors cursor-pointer ${
-                criticalAlerts ? 'bg-blue-600' : 'bg-slate-300'
-              }`}
-            >
-              <div
-                className={`bg-white w-4 h-4 rounded-full shadow-md transform transition-transform ${
-                  criticalAlerts ? 'translate-x-5' : 'translate-x-0'
-                }`}
-              />
-            </button>
-          </div>
+            );
+          })()}
+
+          {/* Critical Threat Alerts Item */}
+          {(() => {
+            const badge = getNotificationBadge(providers.criticalAlerts, criticalAlerts, deliveryStatus?.criticalAlerts);
+            return (
+              <div className="flex items-center justify-between p-3.5 rounded-xl bg-slate-50 border border-slate-100 dark:bg-slate-800/50 dark:border-slate-800">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">Critical Threat Alerts</span>
+                    <span className={`text-[9px] font-mono font-bold px-2 py-0.5 rounded border ${badge.badgeClass}`}>
+                      {badge.label}
+                    </span>
+                  </div>
+                  <div className="text-slate-500 dark:text-slate-400 text-[11px]">
+                    Immediately page on-duty SOC analyst when risk score exceeds 80/100.
+                  </div>
+                  {deliveryStatus?.criticalAlerts === 'DELIVERY ERROR' && deliveryStatus?.criticalLastError && (
+                    <div className="text-[10px] text-rose-600 font-mono mt-0.5">
+                      Last error: {deliveryStatus.criticalLastError}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCriticalAlerts(!criticalAlerts)}
+                  className={`w-11 h-6 flex items-center rounded-full p-1 transition-colors cursor-pointer shrink-0 ${
+                    criticalAlerts ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
+                  }`}
+                >
+                  <div
+                    className={`bg-white w-4 h-4 rounded-full shadow-md transform transition-transform ${
+                      criticalAlerts ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+            );
+          })()}
         </div>
       </div>
 
