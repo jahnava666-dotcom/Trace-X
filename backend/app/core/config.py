@@ -34,7 +34,15 @@ class Settings:
     
     # Storage & Database
     DATA_DIR: Path = BASE_DIR / "data"
-    EVIDENCE_VAULT_DIR: Path = Path(os.getenv("EVIDENCE_VAULT_DIR", str(DATA_DIR / "evidence_vault")))
+    _raw_vault_dir: str = os.getenv("EVIDENCE_VAULT_DIR", "")
+    if _raw_vault_dir.startswith("./data/"):
+        EVIDENCE_VAULT_DIR: Path = DATA_DIR / _raw_vault_dir.replace("./data/", "")
+    elif _raw_vault_dir.startswith("data/"):
+        EVIDENCE_VAULT_DIR: Path = DATA_DIR / _raw_vault_dir.replace("data/", "")
+    elif _raw_vault_dir:
+        EVIDENCE_VAULT_DIR: Path = Path(_raw_vault_dir)
+    else:
+        EVIDENCE_VAULT_DIR: Path = DATA_DIR / "evidence_vault"
     
     # Standardize SQLite database URL to canonical absolute path to prevent split-brain
     _raw_db_url: str = os.getenv("DATABASE_URL", "")

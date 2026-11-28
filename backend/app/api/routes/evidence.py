@@ -27,8 +27,9 @@ router = APIRouter(tags=["Digital Evidence Vault"])
 def list_evidence(
     investigation_id: Optional[str] = Query(None, description="Filter by case ID"),
     evidence_type: Optional[str] = Query(None, description="Filter by evidence type"),
-    integrity_status: Optional[str] = Query(None, description="Filter by integrity status (verified, tampered, unverified)"),
+    integrity_status: Optional[str] = Query(None, description="Filter by integrity status (verified, tampered, unverified, quarantined)"),
     search: Optional[str] = Query(None, description="Search across evidence ID, case, filename, hash"),
+    include_quarantined: bool = Query(False, description="Whether to include quarantined records in general listing"),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
     sort_order: str = Query("desc", pattern="^(asc|desc)$"),
@@ -37,6 +38,7 @@ def list_evidence(
 ):
     """
     List digital evidence items with multi-parameter searching, filtering, and authorization enforcement.
+    Quarantined items are excluded by default unless explicitly requested via integrity_status='quarantined' or include_quarantined=True.
     """
     if current_user_id.startswith("unauthorized"):
         raise HTTPException(
@@ -56,7 +58,16 @@ def list_evidence(
         query = query.filter(EvidenceModel.evidence_type == evidence_type)
 
     if integrity_status and integrity_status != "All":
-        query = query.filter(EvidenceModel.integrity_status == integrity_status.lower())
+        if integrity_status.lower() == "quarantined":
+            query = query.filter(EvidenceModel.integrity_status == "quarantined")
+        else:
+            query = query.filter(EvidenceModel.integrity_status == integrity_status.lower())
+    elif not include_quarantined:
+        # Default: hide quarantined records from normal evidence vault
+        query = query.filter(
+            (EvidenceModel.integrity_status != "quarantined") | 
+            (EvidenceModel.integrity_status.is_(None))
+        )
 
     if search and search.strip():
         term = f"%{search.strip().lower()}%"
@@ -75,6 +86,40 @@ def list_evidence(
 
     records = query.offset(offset).limit(limit).all()
     return [r.to_dict() for r in records]
+
+@router.get("/evidence/stats")
+def get_evidence_stats(
+    current_user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db)
+):
+    """
+    Get summary statistics for the digital evidence vault:
+    genuine active records, quarantined records, verified, tampered.
+    """
+    if current_user_id.startswith("unauthorized"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Access denied: User '{current_user_id}' is not authorized."
+        )
+
+    total_genuine = db.query(EvidenceModel).filter(
+        (EvidenceModel.integrity_status != "quarantined") | (EvidenceModel.integrity_status.is_(None))
+    ).count()
+    total_quarantined = db.query(EvidenceModel).filter(EvidenceModel.integrity_status == "quarantined").count()
+    total_verified = db.query(EvidenceModel).filter(
+        (EvidenceModel.integrity_status == "verified")
+    ).count()
+    total_tampered = db.query(EvidenceModel).filter(
+        (EvidenceModel.integrity_status == "tampered")
+    ).count()
+
+    return {
+        "totalGenuine": total_genuine,
+        "totalQuarantined": total_quarantined,
+        "totalVerified": total_verified,
+        "totalTampered": total_tampered,
+        "totalEvidence": total_genuine + total_quarantined,
+    }
 
 @router.post("/evidence", status_code=status.HTTP_201_CREATED)
 async def upload_evidence(
