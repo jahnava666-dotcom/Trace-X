@@ -2,94 +2,160 @@ import os
 from pathlib import Path
 from typing import List, Optional
 from fastapi import APIRouter, Depends, UploadFile, File, Form, Query, HTTPException, status, Request
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.orm import Session
 from ...db.session import get_db
 from ...core.config import settings
-from ...core.security import validate_file_payload, compute_sha256_bytes
-from ...services.evidence_service import store_evidence_file, verify_evidence_hash
+from ...services.evidence_service import (
+    store_evidence_file,
+    verify_evidence_hash,
+    export_evidence_artifact,
+    get_evidence_manifest,
+    validate_custody_chain,
+    record_custody_audit_event
+)
 from ...models.evidence import EvidenceModel
 from ...models.audit import AuditLogModel
-from ...schemas.forensics import VerificationResult, VerifyHashRequest
+from ...models.case import CaseModel
+from ...schemas.forensics import VerificationResult
 
 router = APIRouter(tags=["Digital Evidence Vault"])
 
 @router.get("/evidence")
 def list_evidence(
-    investigation_id: Optional[str] = Query(None),
+    investigation_id: Optional[str] = Query(None, description="Filter by case ID"),
+    evidence_type: Optional[str] = Query(None, description="Filter by evidence type"),
+    integrity_status: Optional[str] = Query(None, description="Filter by integrity status (verified, tampered, unverified)"),
+    search: Optional[str] = Query(None, description="Search across evidence ID, case, filename, hash"),
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    sort_order: str = Query("desc", pattern="^(asc|desc)$"),
     db: Session = Depends(get_db)
 ):
-    """List all digital evidence items in the forensic vault."""
-    query = db.query(EvidenceModel).order_by(EvidenceModel.created_at.desc())
+    """
+    List digital evidence items with multi-parameter searching, filtering, and pagination.
+    """
+    query = db.query(EvidenceModel)
+
     if investigation_id:
         query = query.filter(EvidenceModel.investigation_id == investigation_id)
-    records = query.all()
+
+    if evidence_type and evidence_type != "All":
+        query = query.filter(EvidenceModel.evidence_type == evidence_type)
+
+    if integrity_status and integrity_status != "All":
+        query = query.filter(EvidenceModel.integrity_status == integrity_status.lower())
+
+    if search and search.strip():
+        term = f"%{search.strip().lower()}%"
+        query = query.filter(
+            (EvidenceModel.id.ilike(term)) |
+            (EvidenceModel.investigation_id.ilike(term)) |
+            (EvidenceModel.source.ilike(term)) |
+            (EvidenceModel.sha256_hash.ilike(term)) |
+            (EvidenceModel.description.ilike(term))
+        )
+
+    if sort_order == "asc":
+        query = query.order_by(EvidenceModel.created_at.asc())
+    else:
+        query = query.order_by(EvidenceModel.created_at.desc())
+
+    records = query.offset(offset).limit(limit).all()
     return [r.to_dict() for r in records]
 
 @router.post("/evidence", status_code=status.HTTP_201_CREATED)
 async def upload_evidence(
+    request: Request,
     file: UploadFile = File(...),
     investigation_id: str = Form("CASE-1024"),
     evidence_type: str = Form("RFC-822 EML File"),
-    description: Optional[str] = Form("Manual evidence capture"),
+    description: Optional[str] = Form(None),
     db: Session = Depends(get_db)
 ):
     """
     Ingest a digital evidence artifact, compute genuine SHA-256, and store in private vault.
+    Validates file payload, verifies case ID exists, and logs EVIDENCE_COLLECTED event.
     """
+    if not file or not file.filename:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="An artifact file is required before submission."
+        )
+
     file_bytes = await file.read()
-    valid, msg = validate_file_payload(file.filename or "evidence.bin", file_bytes, settings.MAX_UPLOAD_SIZE_BYTES)
-    if not valid:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg)
+    if len(file_bytes) == 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded file payload is empty (0 bytes). Cannot deposit empty evidence."
+        )
 
-    evidence_item, sha256_hash = store_evidence_file(
-        db=db,
-        file_bytes=file_bytes,
-        filename=file.filename or "evidence_file.bin",
-        investigation_id=investigation_id,
-        evidence_type=evidence_type,
-        description=description
-    )
-    return evidence_item.to_dict()
+    user_agent = request.headers.get("user-agent")
 
-@router.post("/evidence/verify", response_model=VerificationResult)
+    try:
+        evidence_item, sha256_hash = store_evidence_file(
+            db=db,
+            file_bytes=file_bytes,
+            filename=file.filename,
+            investigation_id=investigation_id.strip(),
+            evidence_type=evidence_type,
+            description=description,
+            user_agent=user_agent
+        )
+        return evidence_item.to_dict()
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to persist evidence artifact: {str(exc)}"
+        )
+
+@router.post("/evidence/{evidence_id}/verify")
+def verify_evidence_by_id(
+    evidence_id: str,
+    db: Session = Depends(get_db)
+):
+    """
+    Verify integrity of an existing vault evidence artifact by evidence ID.
+    Recalculates SHA-256 hash from physical disk bytes and logs verification event.
+    """
+    result = verify_evidence_hash(db=db, evidence_id=evidence_id)
+    return result
+
+@router.post("/evidence/verify")
 async def verify_evidence(
     request: Request,
     db: Session = Depends(get_db)
 ):
     """
-    Verify digital evidence integrity by calculating authentic SHA-256 hash.
-    Supports application/json and multipart/form-data.
+    General verification endpoint. Supports:
+    1. {"evidenceId": "ev-..."}
+    2. Multipart form with uploaded file and expected_hash
     """
     content_type = request.headers.get("content-type", "")
-    target_expected = None
     target_id = None
+    target_expected = None
     raw_bytes = None
 
     if "application/json" in content_type:
         body = await request.json()
-        target_expected = body.get("expectedHash")
-        target_id = body.get("evidenceId")
+        target_id = body.get("evidenceId") or body.get("evidence_id")
+        target_expected = body.get("expectedHash") or body.get("expected_hash")
         if body.get("rawContent"):
             raw_bytes = body["rawContent"].encode("utf-8")
     else:
         form = await request.form()
-        target_expected = form.get("expected_hash") or form.get("expectedHash")
         target_id = form.get("evidence_id") or form.get("evidenceId")
+        target_expected = form.get("expected_hash") or form.get("expectedHash")
         uploaded_file = form.get("file")
         if uploaded_file and hasattr(uploaded_file, "read"):
             raw_bytes = await uploaded_file.read()
 
-    if not target_expected:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="expectedHash is required for cryptographic integrity verification."
-        )
-
     result = verify_evidence_hash(
         db=db,
         evidence_id=str(target_id) if target_id else None,
-        expected_hash=str(target_expected),
+        expected_hash=str(target_expected) if target_expected else None,
         raw_bytes=raw_bytes
     )
     return result
@@ -99,40 +165,79 @@ def download_evidence(
     evidence_id: str,
     db: Session = Depends(get_db)
 ):
-    """Securely download an evidence artifact from the private vault."""
-    item = db.query(EvidenceModel).filter(EvidenceModel.id == evidence_id).first()
-    if not item:
-        raise HTTPException(status_code=404, detail="Evidence item not found.")
-
-    if item.storage_path and os.path.exists(item.storage_path):
-        filename = item.metadata_json.get("fileName", f"{evidence_id}.bin")
+    """
+    Securely download original artifact bytes from the private forensic vault.
+    Logs EVIDENCE_EXPORTED in custody audit trail.
+    """
+    try:
+        file_path, filename, mime_type, file_size, sha256_hash = export_evidence_artifact(
+            db=db,
+            evidence_id=evidence_id
+        )
         return FileResponse(
-            path=item.storage_path,
+            path=str(file_path),
             filename=filename,
-            media_type="application/octet-stream"
+            media_type=mime_type or "application/octet-stream",
+            headers={
+                "X-Evidence-ID": evidence_id,
+                "X-SHA256-Hash": sha256_hash,
+                "Content-Length": str(file_size)
+            }
         )
-    else:
-        # Generate downloadable text export of evidence metadata
-        text_export = (
-            f"TRACE-X DIGITAL FORENSICS EVIDENCE EXPORT\n"
-            f"ID:                 {item.id}\n"
-            f"Investigation:      {item.investigation_id}\n"
-            f"Type:               {item.evidence_type}\n"
-            f"SHA-256 Hash:       {item.sha256_hash}\n"
-            f"Integrity Status:   {item.integrity_status}\n"
-            f"Collected:          {item.created_at}\n"
-            f"Source:             {item.source}\n"
-        )
-        return PlainTextResponse(
-            content=text_export,
-            headers={"Content-Disposition": f"attachment; filename={item.id}_export.txt"}
-        )
+    except FileNotFoundError as fnf:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(fnf))
+
+@router.get("/evidence/{evidence_id}/manifest")
+def download_evidence_manifest(
+    evidence_id: str,
+    db: Session = Depends(get_db)
+):
+    """
+    Retrieve forensic metadata manifest for the specified evidence ID.
+    """
+    try:
+        manifest = get_evidence_manifest(db=db, evidence_id=evidence_id)
+        return JSONResponse(content=manifest)
+    except FileNotFoundError as fnf:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(fnf))
 
 @router.get("/audit-logs")
 def get_audit_trail(
-    limit: int = Query(50, ge=1, le=200),
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    action: Optional[str] = Query(None, description="Filter by event action"),
+    resource_id: Optional[str] = Query(None, description="Filter by resource ID"),
+    sort: str = Query("desc", pattern="^(asc|desc)$"),
     db: Session = Depends(get_db)
 ):
-    """Retrieve immutable forensic audit trail logs."""
-    logs = db.query(AuditLogModel).order_by(AuditLogModel.created_at.desc()).limit(limit).all()
+    """
+    Retrieve immutable forensic audit trail logs with filtering and pagination.
+    """
+    query = db.query(AuditLogModel)
+
+    if action and action != "All":
+        query = query.filter(AuditLogModel.action == action)
+
+    if resource_id and resource_id.strip():
+        term = f"%{resource_id.strip()}%"
+        query = query.filter(
+            (AuditLogModel.resource_id.ilike(term)) |
+            (AuditLogModel.event_id.ilike(term))
+        )
+
+    if sort == "asc":
+        query = query.order_by(AuditLogModel.id.asc())
+    else:
+        query = query.order_by(AuditLogModel.id.desc())
+
+    logs = query.offset(offset).limit(limit).all()
     return [l.to_dict() for l in logs]
+
+@router.get("/audit-logs/validate-chain")
+def validate_audit_trail_chain(
+    db: Session = Depends(get_db)
+):
+    """
+    Cryptographically validate the complete append-only hash chain of the custody audit trail.
+    """
+    return validate_custody_chain(db)

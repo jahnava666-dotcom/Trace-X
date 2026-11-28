@@ -73,8 +73,8 @@ export const App: React.FC = () => {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const tabParam = params.get('tab');
-    if (tabParam === 'mailbox') {
-      setCurrentView('mailbox');
+    if (tabParam && ['dashboard', 'mailbox', 'analyze', 'investigations', 'evidence', 'threat-intel', 'reports', 'settings'].includes(tabParam)) {
+      setCurrentView(tabParam as any);
     }
     const caseIdParam = params.get('caseId');
     if (caseIdParam) {

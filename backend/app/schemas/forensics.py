@@ -232,8 +232,12 @@ class EvidenceItem(BaseModel):
 
 class VerificationResult(BaseModel):
     verified: bool
+    status: Optional[str] = "VERIFIED"
     computedHash: Optional[str] = None
-    expectedHash: str
+    expectedHash: Optional[str] = None
+    recalculatedHash: Optional[str] = None
+    originalHash: Optional[str] = None
+    evidenceId: Optional[str] = None
     timestamp: str
     message: str
     forensicDisclaimer: Optional[str] = None

@@ -260,6 +260,78 @@ def validate_file_payload(filename: str, content: bytes, max_size: int = 25 * 10
 
     return True, "Valid"
 
+def validate_evidence_payload(
+    filename: str,
+    content: bytes,
+    evidence_type: str = "",
+    max_size: int = 25 * 1024 * 1024
+) -> Tuple[bool, str, str]:
+    """
+    Validate evidence artifact size, filename, and binary signature.
+    Supports: EML, MSG, PDF, Images (PNG, JPG, GIF, WebP), Archives (ZIP), PCAP, Text/Logs, and Raw Artifacts.
+    Returns: (is_valid, error_or_success_message, detected_mime_type)
+    """
+    if not content or len(content) == 0:
+        return False, "Evidence file payload is empty (0 bytes).", ""
+
+    if len(content) > max_size:
+        return False, f"Evidence file size ({len(content) // (1024 * 1024)} MB) exceeds maximum allowed limit of {max_size // (1024 * 1024)} MB.", ""
+
+    clean_name = sanitize_filename(filename or "evidence.bin").lower()
+    
+    # Check Magic Bytes and determine authentic MIME type
+    if content.startswith(b"%PDF-"):
+        return True, "Valid PDF document artifact.", "application/pdf"
+        
+    if content.startswith(b"\x89PNG\r\n\x1a\n"):
+        return True, "Valid PNG image artifact.", "image/png"
+        
+    if content.startswith(b"\xff\xd8\xff"):
+        return True, "Valid JPEG image artifact.", "image/jpeg"
+        
+    if content.startswith(b"GIF87a") or content.startswith(b"GIF89a"):
+        return True, "Valid GIF image artifact.", "image/gif"
+        
+    if content.startswith(b"RIFF") and len(content) > 12 and content[8:12] == b"WEBP":
+        return True, "Valid WebP image artifact.", "image/webp"
+
+    if content.startswith(b"PK\x03\x04") or content.startswith(b"PK\x05\x06") or content.startswith(b"PK\x07\x08"):
+        return True, "Valid ZIP archive artifact.", "application/zip"
+
+    # Outlook Compound Document format (MSG)
+    if content.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+        return True, "Valid Outlook MSG compound document artifact.", "application/vnd.ms-outlook"
+
+    # PCAP packet capture
+    if content.startswith(b"\xa1\xb2\xc3\xd4") or content.startswith(b"\xd4\xc3\xb2\xa1") or content.startswith(b"\n\r\r\n"):
+        return True, "Valid PCAP network capture artifact.", "application/vnd.tcpdump.pcap"
+
+    # RFC-822 EML or Plaintext Headers / Forensic notes
+    if clean_name.endswith((".eml", ".rfc822", ".msg")):
+        # Check that it's not a renamed dangerous binary
+        if content.startswith(b"MZ") or content.startswith(b"\x7fELF"):
+            return False, "Invalid email artifact: file is an executable binary.", ""
+        return True, "Valid RFC-822 email message artifact.", "message/rfc822"
+
+    if clean_name.endswith((".txt", ".log", ".json", ".csv")):
+        return True, "Valid text/structured log evidence artifact.", "text/plain"
+
+    # General supported extensions: .pdf, .png, .jpg, .jpeg, .eml, .msg, .zip, .txt, .raw, .bin
+    allowed_evidence_extensions = {
+        ".eml", ".msg", ".txt", ".rfc822", ".pdf", ".png", ".jpg", ".jpeg",
+        ".gif", ".webp", ".zip", ".tar", ".gz", ".raw", ".bin", ".pcap", ".json", ".csv", ".log"
+    }
+    
+    ext = Path(clean_name).suffix
+    if ext not in allowed_evidence_extensions:
+        return False, f"Unsupported file extension '{ext}'. Supported formats: .eml, .msg, .pdf, images (.png, .jpg), .zip, .pcap, .txt, .raw.", ""
+
+    # Rejection of dangerous PE/ELF executable scripts disguised as generic artifacts
+    if content.startswith(b"MZ") and ext not in (".raw", ".bin"):
+        return False, "Executable PE binaries (.exe/.dll) cannot be deposited directly as standard evidence.", ""
+
+    return True, "Valid evidence artifact.", "application/octet-stream"
+
 # Digital Forensic Legal Caveat
 FORENSIC_INTEGRITY_DISCLAIMER = (
     "Cryptographic hash (SHA-256) verifies data integrity from the moment of capture, "

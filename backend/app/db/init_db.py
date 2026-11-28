@@ -420,6 +420,18 @@ def init_db():
                 if "analysis_timestamp" not in existing_cols:
                     conn.execute(text("ALTER TABLE gmail_synced_messages ADD COLUMN analysis_timestamp DATETIME"))
                 conn.commit()
+
+            # Migrate audit_trail table for append-only hash chaining
+            cur_audit = conn.execute(text("PRAGMA table_info(audit_trail)"))
+            audit_cols = [row[1] for row in cur_audit.fetchall()]
+            if audit_cols:
+                if "event_id" not in audit_cols:
+                    conn.execute(text("ALTER TABLE audit_trail ADD COLUMN event_id VARCHAR(64)"))
+                if "prev_hash" not in audit_cols:
+                    conn.execute(text("ALTER TABLE audit_trail ADD COLUMN prev_hash VARCHAR(64)"))
+                if "curr_hash" not in audit_cols:
+                    conn.execute(text("ALTER TABLE audit_trail ADD COLUMN curr_hash VARCHAR(64)"))
+                conn.commit()
         except Exception as mig_err:
             print(f"[TRACE-X DB Migration Warning] {mig_err}")
     
@@ -440,6 +452,11 @@ def init_db():
                     db.add(CaseModel(**sc))
                 
             # Seed Evidence items
+            case_1024_dir = settings.EVIDENCE_VAULT_DIR / "CASE-1024"
+            case_1024_dir.mkdir(parents=True, exist_ok=True)
+            eml_path = case_1024_dir / "phish_incident_case1024.eml"
+            zip_path = case_1024_dir / "Invoice_2026.zip"
+
             ev1 = EvidenceModel(
                 id="ev-1024-01",
                 investigation_id="CASE-1024",
@@ -447,14 +464,17 @@ def init_db():
                 evidence_type="EML RFC-822 Raw Headers",
                 description="Original inbound email stream captured at border MTA relay",
                 source="border-mta-amsterdam.org",
-                sha256_hash="c83f5e929b9a67812984920409823901b0b30d32104928402930219483019384",
+                sha256_hash="8da4dd30395412ec55802a6ffd29a6b8a2e522d8d01bf230451d715473bc3d05",
                 integrity_status="verified",
+                storage_path=str(eml_path),
                 metadata_json={
                     "fileName": "phish_incident_case1024.eml",
-                    "fileSize": 48920,
+                    "fileSize": 695,
                     "mimeType": "message/rfc822",
+                    "storagePath": str(eml_path),
                     "collectedAt": "2026-09-10T10:32:04Z",
                     "verifiedAt": datetime.utcnow().isoformat(),
+                    "storageStatus": "persisted_vault",
                     "forensicDisclaimer": FORENSIC_INTEGRITY_DISCLAIMER
                 }
             )
@@ -465,14 +485,17 @@ def init_db():
                 evidence_type="Malicious Attachment Dropper",
                 description="Extracted password-protected ZIP archive containing VBScript payload",
                 source="Invoice_2026.zip",
-                sha256_hash="9a84f3e120938402948201948201938401928340192834019283401928340192",
+                sha256_hash="e2aa0fc788acd3ffdb0bc710289e848cbcfbfa445dee5ab45aea4f2d2e2d1f8a",
                 integrity_status="verified",
+                storage_path=str(zip_path),
                 metadata_json={
                     "fileName": "Invoice_2026.zip",
-                    "fileSize": 124500,
+                    "fileSize": 232,
                     "mimeType": "application/zip",
+                    "storagePath": str(zip_path),
                     "collectedAt": "2026-09-10T10:33:15Z",
                     "verifiedAt": datetime.utcnow().isoformat(),
+                    "storageStatus": "persisted_vault",
                     "forensicDisclaimer": FORENSIC_INTEGRITY_DISCLAIMER
                 }
             )

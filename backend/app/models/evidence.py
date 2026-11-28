@@ -20,6 +20,7 @@ class EvidenceModel(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     def to_dict(self):
+        meta = self.metadata_json or {}
         return {
             "id": self.id,
             "investigation_id": self.investigation_id,
@@ -29,6 +30,11 @@ class EvidenceModel(Base):
             "source": self.source,
             "sha256_hash": self.sha256_hash,
             "integrity_status": self.integrity_status,
-            "metadata": self.metadata_json or {},
-            "created_at": self.created_at.isoformat() if self.created_at else datetime.utcnow().isoformat()
+            "storage_path": self.storage_path,
+            "file_size": meta.get("fileSize", 0),
+            "mime_type": meta.get("mimeType", "application/octet-stream"),
+            "file_name": meta.get("fileName", self.source or f"{self.id}.bin"),
+            "metadata": meta,
+            "created_at": self.created_at.isoformat() if self.created_at else datetime.utcnow().isoformat(),
+            "updated_at": self.updated_at.isoformat() if self.updated_at else datetime.utcnow().isoformat()
         }
