@@ -24,13 +24,19 @@ BENIGN_ASN_KEYWORDS = ["google", "microsoft", "amazon", "cloudflare", "fastly", 
 
 
 def is_ip_private_or_non_routable(ip_str: str) -> tuple[bool, str]:
-    """Check if IP is loopback, RFC 1918 private, link-local, or reserved."""
+    """Check if IP is loopback, RFC 1918 private, link-local, reserved, or documentation."""
     try:
         ip = ipaddress.ip_address(ip_str.strip())
         if ip.is_loopback:
             return True, "Loopback address (RFC 1122 / RFC 4291) - Local host interface only. Excluded from malicious blocklists."
+        if ip.version == 4 and (ip in ipaddress.ip_network("198.51.100.0/24") or ip in ipaddress.ip_network("192.0.2.0/24") or ip in ipaddress.ip_network("203.0.113.0/24")):
+            return True, "Documentation / Test network (RFC 5737 TEST-NET) - Non-routable special-purpose block."
+        if ip.version == 6 and ip in ipaddress.ip_network("2001:db8::/32"):
+            return True, "IPv6 Documentation prefix (RFC 3849) - Non-routable documentation address."
         if ip.is_private:
             return True, "Private / internal subnet (RFC 1918 / RFC 4193) - Non-routable across public internet."
+        if not ip.is_global:
+            return True, "Special-purpose / non-globally routable address (RFC 6890)."
         if ip.is_reserved:
             return True, "Reserved / special-use address (RFC 6890 / RFC 1112)."
         if ip.is_link_local:

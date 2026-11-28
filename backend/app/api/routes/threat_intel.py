@@ -27,7 +27,7 @@ DOMAIN_REGEX = re.compile(
 )
 SHA256_REGEX = re.compile(r"^[0-9a-fA-F]{64}$")
 
-DEMO_CASE_IDS = {"CASE-1024", "CASE-DOWNLOAD-TEST", "CASE-TEST-1"}
+DEMO_CASE_IDS = {"CASE-1024", "CASE-DOWNLOAD-TEST", "CASE-TEST-1", "CASE-TEST-VALIDATION"}
 
 def validate_and_normalize_indicator(indicator_type: str, raw_value: str) -> tuple[str, str]:
     """

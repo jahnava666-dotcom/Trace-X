@@ -224,17 +224,22 @@ def verify_audit_checkpoint(db: Session) -> Dict[str, Any]:
                 "message": "CRITICAL: Checkpoint signature verification failed! Possible manual tampering or unauthorized checkpoint key."
             }
 
-        # Verify against database head
-        last_log = db.query(AuditLogModel).order_by(AuditLogModel.id.desc()).first()
+        # Verify against database head (last sequenced custody event)
+        last_log = (
+            db.query(AuditLogModel)
+            .filter(AuditLogModel.sequence_number.isnot(None))
+            .order_by(AuditLogModel.sequence_number.desc())
+            .first()
+        )
         if not last_log:
             return {
                 "checkpointValid": False,
                 "exists": True,
-                "message": "Checkpoint exists but database contains no audit records."
+                "message": "Checkpoint exists but database contains no sequenced audit records."
             }
 
         db_seq = last_log.sequence_number or last_log.id
-        db_hash = last_log.curr_hash
+        db_hash = last_log.curr_hash or ""
 
         if db_seq != seq_num or db_hash != head_hash:
             return {
@@ -432,7 +437,12 @@ def validate_custody_chain(db: Session) -> Dict[str, Any]:
     Supports version v1 for legacy migrated events and version v2 for native events.
     Verifies independent signed checkpoint.
     """
-    logs: List[AuditLogModel] = db.query(AuditLogModel).order_by(AuditLogModel.id.asc()).all()
+    logs: List[AuditLogModel] = (
+        db.query(AuditLogModel)
+        .filter(AuditLogModel.sequence_number.isnot(None))
+        .order_by(AuditLogModel.sequence_number.asc())
+        .all()
+    )
 
     if not logs:
         return {
