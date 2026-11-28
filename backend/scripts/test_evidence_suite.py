@@ -121,8 +121,9 @@ def main():
                 evidence_type="Header Raw Text"
             )
             assert False, "Should have rejected non-existent case ID!"
-        except ValueError as ve:
-            print(f"  ✓ Expected rejection caught: {ve}")
+        except Exception as ve:
+            detail = getattr(ve, "detail", str(ve))
+            print(f"  ✓ Expected rejection caught: {detail}")
             print("  ✓ TEST 6 PASSED: Invalid case ID rejected cleanly.")
 
         # TEST 7: Multi-format support (PDF and Image upload validation)

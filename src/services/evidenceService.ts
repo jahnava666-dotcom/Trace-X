@@ -12,7 +12,8 @@ export interface EvidenceItem {
   description: string | null;
   source: string | null;
   sha256_hash: string;
-  integrity_status: 'verified' | 'unverified' | 'tampered' | 'pending';
+  integrity_status: 'verified' | 'unverified' | 'tampered' | 'pending' | 'restored_post_tamper';
+  has_ever_tampered?: boolean;
   file_size?: number;
   mime_type?: string;
   file_name?: string;
@@ -38,6 +39,7 @@ export interface VerificationResponse {
   originalHash: string;
   recalculatedHash: string | null;
   evidenceId: string;
+  hasEverTampered?: boolean;
   message: string;
   timestamp: string;
 }

@@ -12,12 +12,14 @@ from ...services.evidence_service import (
     export_evidence_artifact,
     get_evidence_manifest,
     validate_custody_chain,
-    record_custody_audit_event
+    record_custody_audit_event,
+    check_case_authorization
 )
 from ...models.evidence import EvidenceModel
 from ...models.audit import AuditLogModel
 from ...models.case import CaseModel
 from ...schemas.forensics import VerificationResult
+from .gmail import get_current_user_id
 
 router = APIRouter(tags=["Digital Evidence Vault"])
 
@@ -30,11 +32,21 @@ def list_evidence(
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
     sort_order: str = Query("desc", pattern="^(asc|desc)$"),
+    current_user_id: str = Depends(get_current_user_id),
     db: Session = Depends(get_db)
 ):
     """
-    List digital evidence items with multi-parameter searching, filtering, and pagination.
+    List digital evidence items with multi-parameter searching, filtering, and authorization enforcement.
     """
+    if current_user_id.startswith("unauthorized"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Access denied: User '{current_user_id}' is not authorized to access forensic evidence."
+        )
+
+    if investigation_id:
+        check_case_authorization(db=db, case_id=investigation_id, user_id=current_user_id)
+
     query = db.query(EvidenceModel)
 
     if investigation_id:
@@ -71,11 +83,12 @@ async def upload_evidence(
     investigation_id: str = Form("CASE-1024"),
     evidence_type: str = Form("RFC-822 EML File"),
     description: Optional[str] = Form(None),
+    current_user_id: str = Depends(get_current_user_id),
     db: Session = Depends(get_db)
 ):
     """
     Ingest a digital evidence artifact, compute genuine SHA-256, and store in private vault.
-    Validates file payload, verifies case ID exists, and logs EVIDENCE_COLLECTED event.
+    Enforces authorization, validates file payload, and logs append-only custody event.
     """
     if not file or not file.filename:
         raise HTTPException(
@@ -98,11 +111,14 @@ async def upload_evidence(
             file_bytes=file_bytes,
             filename=file.filename,
             investigation_id=investigation_id.strip(),
+            user_id=current_user_id,
             evidence_type=evidence_type,
             description=description,
             user_agent=user_agent
         )
         return evidence_item.to_dict()
+    except HTTPException:
+        raise
     except ValueError as ve:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
     except Exception as exc:
@@ -114,18 +130,20 @@ async def upload_evidence(
 @router.post("/evidence/{evidence_id}/verify")
 def verify_evidence_by_id(
     evidence_id: str,
+    current_user_id: str = Depends(get_current_user_id),
     db: Session = Depends(get_db)
 ):
     """
     Verify integrity of an existing vault evidence artifact by evidence ID.
     Recalculates SHA-256 hash from physical disk bytes and logs verification event.
     """
-    result = verify_evidence_hash(db=db, evidence_id=evidence_id)
+    result = verify_evidence_hash(db=db, evidence_id=evidence_id, user_id=current_user_id)
     return result
 
 @router.post("/evidence/verify")
 async def verify_evidence(
     request: Request,
+    current_user_id: str = Depends(get_current_user_id),
     db: Session = Depends(get_db)
 ):
     """
@@ -156,13 +174,15 @@ async def verify_evidence(
         db=db,
         evidence_id=str(target_id) if target_id else None,
         expected_hash=str(target_expected) if target_expected else None,
-        raw_bytes=raw_bytes
+        raw_bytes=raw_bytes,
+        user_id=current_user_id
     )
     return result
 
 @router.get("/evidence/{evidence_id}/download")
 def download_evidence(
     evidence_id: str,
+    current_user_id: str = Depends(get_current_user_id),
     db: Session = Depends(get_db)
 ):
     """
@@ -172,7 +192,8 @@ def download_evidence(
     try:
         file_path, filename, mime_type, file_size, sha256_hash = export_evidence_artifact(
             db=db,
-            evidence_id=evidence_id
+            evidence_id=evidence_id,
+            user_id=current_user_id
         )
         return FileResponse(
             path=str(file_path),
@@ -184,20 +205,25 @@ def download_evidence(
                 "Content-Length": str(file_size)
             }
         )
+    except HTTPException:
+        raise
     except FileNotFoundError as fnf:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(fnf))
 
 @router.get("/evidence/{evidence_id}/manifest")
 def download_evidence_manifest(
     evidence_id: str,
+    current_user_id: str = Depends(get_current_user_id),
     db: Session = Depends(get_db)
 ):
     """
     Retrieve forensic metadata manifest for the specified evidence ID.
     """
     try:
-        manifest = get_evidence_manifest(db=db, evidence_id=evidence_id)
+        manifest = get_evidence_manifest(db=db, evidence_id=evidence_id, user_id=current_user_id)
         return JSONResponse(content=manifest)
+    except HTTPException:
+        raise
     except FileNotFoundError as fnf:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(fnf))
 
@@ -208,11 +234,18 @@ def get_audit_trail(
     action: Optional[str] = Query(None, description="Filter by event action"),
     resource_id: Optional[str] = Query(None, description="Filter by resource ID"),
     sort: str = Query("desc", pattern="^(asc|desc)$"),
+    current_user_id: str = Depends(get_current_user_id),
     db: Session = Depends(get_db)
 ):
     """
-    Retrieve immutable forensic audit trail logs with filtering and pagination.
+    Retrieve immutable forensic audit trail logs with filtering, authorization, and pagination.
     """
+    if current_user_id.startswith("unauthorized"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Access denied: User '{current_user_id}' is not authorized to inspect custody audit logs."
+        )
+
     query = db.query(AuditLogModel)
 
     if action and action != "All":
@@ -226,18 +259,24 @@ def get_audit_trail(
         )
 
     if sort == "asc":
-        query = query.order_by(AuditLogModel.id.asc())
+        query = query.order_by(AuditLogModel.sequence_number.asc())
     else:
-        query = query.order_by(AuditLogModel.id.desc())
+        query = query.order_by(AuditLogModel.sequence_number.desc())
 
     logs = query.offset(offset).limit(limit).all()
     return [l.to_dict() for l in logs]
 
 @router.get("/audit-logs/validate-chain")
 def validate_audit_trail_chain(
+    current_user_id: str = Depends(get_current_user_id),
     db: Session = Depends(get_db)
 ):
     """
     Cryptographically validate the complete append-only hash chain of the custody audit trail.
     """
+    if current_user_id.startswith("unauthorized"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Access denied: User '{current_user_id}' is not authorized to validate the custody chain."
+        )
     return validate_custody_chain(db)

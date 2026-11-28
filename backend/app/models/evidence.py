@@ -1,5 +1,5 @@
 from datetime import datetime
-from sqlalchemy import Column, Integer, String, Text, DateTime, JSON
+from sqlalchemy import Column, Integer, String, Text, DateTime, JSON, Boolean
 from ..db.session import Base
 
 class EvidenceModel(Base):
@@ -12,7 +12,8 @@ class EvidenceModel(Base):
     description = Column(Text, nullable=True)
     source = Column(String(255), nullable=True)
     sha256_hash = Column(String(64), nullable=False, index=True)
-    integrity_status = Column(String(32), default="verified")  # 'verified' | 'unverified' | 'tampered' | 'pending'
+    integrity_status = Column(String(32), default="verified")  # 'verified' | 'unverified' | 'tampered' | 'restored_post_tamper'
+    has_ever_tampered = Column(Boolean, default=False)
     metadata_json = Column(JSON, default=dict)
     storage_path = Column(String(512), nullable=True)
     
@@ -30,6 +31,7 @@ class EvidenceModel(Base):
             "source": self.source,
             "sha256_hash": self.sha256_hash,
             "integrity_status": self.integrity_status,
+            "has_ever_tampered": bool(self.has_ever_tampered),
             "storage_path": self.storage_path,
             "file_size": meta.get("fileSize", 0),
             "mime_type": meta.get("mimeType", "application/octet-stream"),

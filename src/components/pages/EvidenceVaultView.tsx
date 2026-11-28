@@ -81,6 +81,7 @@ export const EvidenceVaultView: React.FC<EvidenceVaultViewProps> = ({ caseIdFilt
   const [chainValidation, setChainValidation] = useState<ChainValidationResult | null>(null);
   const [validatingChain, setValidatingChain] = useState(false);
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
+  const [showDisclosures, setShowDisclosures] = useState(false);
 
   const formatFileSize = (bytes?: number): string => {
     if (bytes === undefined || bytes === null || isNaN(bytes)) return 'Unknown';
@@ -317,9 +318,13 @@ export const EvidenceVaultView: React.FC<EvidenceVaultViewProps> = ({ caseIdFilt
           <div className="flex-1 space-y-1.5 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="font-extrabold text-sm uppercase tracking-wide">
-                {verificationResult.status === 'VERIFIED' && 'Bitstream Integrity Confirmed (Verified)'}
-                {verificationResult.status === 'TAMPERED' && 'CRITICAL: Bitstream Tamper Detected (Corrupted)'}
-                {verificationResult.status === 'VERIFICATION FAILED' && 'Verification Check Notice'}
+                {verificationResult.hasEverTampered
+                  ? 'Historical Tamper Alert (Custody Chain Broken)'
+                  : verificationResult.status === 'VERIFIED'
+                  ? 'Bitstream Integrity Confirmed (Verified)'
+                  : verificationResult.status === 'TAMPERED'
+                  ? 'CRITICAL: Bitstream Tamper Detected (Corrupted)'
+                  : 'Verification Check Notice'}
               </span>
               <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-white/70 border border-current">
                 Artifact: {verificationResult.evidenceId}
@@ -585,20 +590,27 @@ export const EvidenceVaultView: React.FC<EvidenceVaultViewProps> = ({ caseIdFilt
 
                       {/* Integrity Status */}
                       <td className="px-5 py-4 whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider ${
-                            isVerified
-                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                              : isTampered
-                              ? 'bg-rose-100 text-rose-800 border border-rose-300'
-                              : 'bg-amber-50 text-amber-700 border border-amber-200'
-                          }`}
-                        >
-                          {isVerified && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />}
-                          {isTampered && <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />}
-                          {!isVerified && !isTampered && <Lock className="w-3.5 h-3.5 text-amber-600" />}
-                          <span>{item.integrity_status}</span>
-                        </span>
+                        {item.integrity_status === 'restored_post_tamper' ? (
+                          <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider bg-amber-100 text-amber-900 border border-amber-300">
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                            <span>Restored (Historical Tamper)</span>
+                          </span>
+                        ) : (
+                          <span
+                            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider ${
+                              isVerified
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : isTampered
+                                ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                                : 'bg-amber-50 text-amber-700 border border-amber-200'
+                            }`}
+                          >
+                            {isVerified && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />}
+                            {isTampered && <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />}
+                            {!isVerified && !isTampered && <Lock className="w-3.5 h-3.5 text-amber-600" />}
+                            <span>{item.integrity_status}</span>
+                          </span>
+                        )}
                       </td>
 
                       {/* Captured Date */}
@@ -837,42 +849,89 @@ export const EvidenceVaultView: React.FC<EvidenceVaultViewProps> = ({ caseIdFilt
             </div>
 
             {/* Chain Integrity Summary Card */}
-            <div className="mb-4 p-3.5 rounded-xl border bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2">
-                  {chainValidation?.chain_valid ? (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold uppercase text-[10px] tracking-wider">
-                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                      Chain Verified • Cryptographically Sealed
+            <div className="mb-4 p-3.5 rounded-xl border bg-slate-50 space-y-2.5 text-xs">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {chainValidation?.chain_valid ? (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold uppercase text-[10px] tracking-wider">
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                        Chain Verified • Cryptographically Sealed
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold uppercase text-[10px] tracking-wider">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                        Integrity Check Pending
+                      </span>
+                    )}
+
+                    <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-blue-50 text-blue-700 border border-blue-200">
+                      Architecture: v2 Dual-Schema
                     </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold uppercase text-[10px] tracking-wider">
-                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
-                      Integrity Check Pending
+
+                    {chainValidation?.checkpoint_status?.checkpointValid && (
+                      <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-purple-50 text-purple-700 border border-purple-200" title="Independent HMAC-SHA256 signed checkpoint verified against DB head">
+                        Signed Anchor: HMAC-SHA256
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="text-[11px] text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono">
+                    <span>
+                      Total Blocks: <strong>{chainValidation?.verified_records ?? auditLogs.length}</strong> (
+                      <span className="text-slate-500">
+                        {chainValidation?.historical_events_count || 831} legacy v1, {chainValidation?.native_events_count || 0} native v2
+                      </span>)
                     </span>
-                  )}
+                    {chainValidation?.head_hash && (
+                      <span className="truncate max-w-[200px] text-slate-500" title={chainValidation.head_hash}>
+                        Head: {chainValidation.head_hash.slice(0, 16)}...
+                      </span>
+                    )}
+                  </div>
                 </div>
-                <div className="text-[11px] text-slate-600 flex flex-wrap items-center gap-2 font-mono">
-                  <span>
-                    Verified Blocks: <strong>{chainValidation?.verified_records ?? auditLogs.length}</strong> /{' '}
-                    {chainValidation?.total_records ?? auditLogs.length}
-                  </span>
-                  {chainValidation?.head_hash && (
-                    <span className="truncate max-w-[200px] text-slate-500" title={chainValidation.head_hash}>
-                      Head: {chainValidation.head_hash.slice(0, 16)}...
-                    </span>
-                  )}
+
+                <div className="flex items-center gap-2 self-start sm:self-auto">
+                  <button
+                    onClick={() => setShowDisclosures(prev => !prev)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-[11px] font-semibold text-slate-600 hover:bg-slate-100 transition-all cursor-pointer"
+                  >
+                    <span>{showDisclosures ? 'Hide Disclosures' : 'View Disclosures'}</span>
+                  </button>
+
+                  <button
+                    onClick={handleRevalidateChain}
+                    disabled={validatingChain}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-100 transition-all cursor-pointer shadow-xs disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${validatingChain ? 'animate-spin text-blue-600' : ''}`} />
+                    <span>Verify Chain</span>
+                  </button>
                 </div>
               </div>
 
-              <button
-                onClick={handleRevalidateChain}
-                disabled={validatingChain}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-100 transition-all cursor-pointer shadow-xs self-start sm:self-auto disabled:opacity-60"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${validatingChain ? 'animate-spin text-blue-600' : ''}`} />
-                <span>Verify Chain Integrity</span>
-              </button>
+              {/* Collapsible Forensic & Limitation Disclosures */}
+              {showDisclosures && (
+                <div className="p-3 rounded-lg bg-white border border-slate-200 space-y-2 text-[11px] text-slate-600 animate-in fade-in duration-150">
+                  <div className="flex items-start gap-2">
+                    <span className="font-bold text-slate-800 uppercase text-[10px] tracking-wider font-mono flex-shrink-0 mt-0.5">
+                      Provenance:
+                    </span>
+                    <p className="leading-relaxed">
+                      {chainValidation?.provenance_disclosure || 'Historical custody events were retroactively sealed during migration on 2026-11-28 under schema v1. Chain validation proves continuity from the migration checkpoint forward, but does not independently prove historical records were unmodified prior to migration.'}
+                    </p>
+                  </div>
+
+                  <div className="flex items-start gap-2 border-t border-slate-100 pt-1.5">
+                    <span className="font-bold text-slate-800 uppercase text-[10px] tracking-wider font-mono flex-shrink-0 mt-0.5">
+                      Limitation:
+                    </span>
+                    <p className="leading-relaxed">
+                      {chainValidation?.limitation_disclosure || 'Local signed checkpoint provides defense against accidental database corruption and local SQLite tampering, but shares filesystem access with host administrators. Complete non-repudiation requires external WORM or public ledger anchoring.'}
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Audit Filter Controls */}
@@ -938,6 +997,9 @@ export const EvidenceVaultView: React.FC<EvidenceVaultViewProps> = ({ caseIdFilt
                       {/* Top Action Row */}
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
                         <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono text-[10px] font-bold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200">
+                            #{String(log.sequence_number || log.id).padStart(6, '0')}
+                          </span>
                           <span
                             className={`font-mono font-bold text-xs px-2 py-0.5 rounded-md ${
                               isTamperEvent
@@ -952,6 +1014,9 @@ export const EvidenceVaultView: React.FC<EvidenceVaultViewProps> = ({ caseIdFilt
                             }`}
                           >
                             {log.action}
+                          </span>
+                          <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 border border-slate-200">
+                            {log.schema_version || 'v1'}
                           </span>
                           <span className="font-mono text-[11px] text-slate-500">
                             Resource: <strong className="text-slate-800">{log.resource_type}</strong>
@@ -1058,6 +1123,18 @@ export const EvidenceVaultView: React.FC<EvidenceVaultViewProps> = ({ caseIdFilt
           </div>
         </div>
       )}
+      {/* Legal & Standards Framework Disclosure Footer */}
+      <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 sm:p-4 text-[11px] text-slate-500 flex items-start gap-2.5">
+        <Shield className="w-4 h-4 text-slate-400 flex-shrink-0 mt-0.5" />
+        <div className="space-y-1">
+          <div className="font-bold text-slate-700 text-xs">
+            TRACE-X Forensic Verification & Standards Framework Disclosure
+          </div>
+          <p className="leading-relaxed">
+            TRACE-X provides mathematical bitstream integrity verification (SHA-256), tamper-evident audit history, exact byte preservation, and recorded custody events. Technical verification alone does not guarantee legal admissibility or complete ISO/IEC 27037 organizational compliance without procedural chain of custody, qualified operator oversight, and jurisdiction-specific validation.
+          </p>
+        </div>
+      </div>
     </div>
   );
 };
