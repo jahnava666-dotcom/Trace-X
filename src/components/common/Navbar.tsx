@@ -16,9 +16,12 @@ import {
   FileText,
   ShieldAlert,
   ArrowRight,
-  Database
+  Database,
+  Sun,
+  Moon
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useTheme } from '../../context/ThemeContext';
 import { AuthModal } from '../auth/AuthModal';
 import { apiClient, AppNotification, GlobalSearchResult } from '../../api/client';
 import { EmailInvestigationCase } from '../../types/forensics';
@@ -38,6 +41,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onSelectCase
 }) => {
   const { user, profile, signOut } = useAuth();
+  const { isDark, toggleTheme } = useTheme();
   const [showNotifications, setShowNotifications] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
@@ -382,6 +386,21 @@ export const Navbar: React.FC<NavbarProps> = ({
             ></span>
             <span className="font-semibold">{coreEngineState.label}</span>
           </div>
+
+          {/* Theme Toggle Button */}
+          <button
+            type="button"
+            onClick={toggleTheme}
+            className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800 transition-colors cursor-pointer dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            title={isDark ? 'Switch to High-Contrast Light Theme' : 'Switch to High-Contrast SOC Dark Theme'}
+            aria-label="Toggle theme"
+          >
+            {isDark ? (
+              <Sun className="h-5 w-5 text-amber-400 transition-transform hover:rotate-45" />
+            ) : (
+              <Moon className="h-5 w-5 text-indigo-500 transition-transform hover:-rotate-12" />
+            )}
+          </button>
 
           {/* Notification Bell */}
           <div className="relative">

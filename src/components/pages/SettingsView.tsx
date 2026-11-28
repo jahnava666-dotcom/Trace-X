@@ -1,10 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { User, Bell, Palette, Sliders, Check, KeyRound, Loader2, AlertTriangle, ShieldCheck, Send, Info } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useTheme } from '../../context/ThemeContext';
 import { apiClient, SettingsProviders, DeliveryStatus } from '../../api/client';
 
 export const SettingsView: React.FC = () => {
   const { user, profile, updateProfileName } = useAuth();
+  const { theme, isDark, setTheme } = useTheme();
   const [name, setName] = useState(() => {
     return localStorage.getItem('tracex_analyst_name') || profile?.full_name || 'SOC Lead Analyst';
   });
@@ -16,11 +18,6 @@ export const SettingsView: React.FC = () => {
   });
   const [criticalAlerts, setCriticalAlerts] = useState(() => {
     return localStorage.getItem('tracex_pref_critical_alerts') !== 'false';
-  });
-  const [darkMode, setDarkMode] = useState(() => {
-    const saved = localStorage.getItem('tracex_pref_theme');
-    if (saved) return saved === 'dark';
-    return document.documentElement.classList.contains('dark');
   });
   const [autoArchiveEvidence, setAutoArchiveEvidence] = useState(() => {
     return localStorage.getItem('tracex_pref_auto_archive') !== 'false';
@@ -64,10 +61,6 @@ export const SettingsView: React.FC = () => {
       setCriticalAlerts(s.criticalAlerts);
       setAutoArchiveEvidence(s.autoArchiveEvidence);
 
-      const isDark = s.theme === 'dark';
-      setDarkMode(isDark);
-      document.documentElement.classList.toggle('dark', isDark);
-
       if (res.providers) {
         setProviders(res.providers);
       }
@@ -82,11 +75,8 @@ export const SettingsView: React.FC = () => {
   }, []);
 
   // Update theme when darkMode toggle changes
-  const handleToggleTheme = (enableDark: boolean) => {
-    setDarkMode(enableDark);
-    document.documentElement.classList.toggle('dark', enableDark);
-    localStorage.setItem('tracex_pref_theme', enableDark ? 'dark' : 'light');
-    localStorage.setItem('tracex_pref_dark_mode', String(enableDark));
+  const handleToggleTheme = async (enableDark: boolean) => {
+    await setTheme(enableDark ? 'dark' : 'light');
   };
 
   const handleSave = async () => {
@@ -106,12 +96,11 @@ export const SettingsView: React.FC = () => {
     }
 
     try {
-      const themeVal = darkMode ? 'dark' : 'light';
       const res = await apiClient.updateSettings({
         fullName: trimmedName,
         emailAlerts,
         criticalAlerts,
-        theme: themeVal,
+        theme,
         autoArchiveEvidence
       });
 
@@ -132,8 +121,8 @@ export const SettingsView: React.FC = () => {
       localStorage.setItem('tracex_analyst_name', trimmedName);
       localStorage.setItem('tracex_pref_email_alerts', String(emailAlerts));
       localStorage.setItem('tracex_pref_critical_alerts', String(criticalAlerts));
-      localStorage.setItem('tracex_pref_theme', themeVal);
-      localStorage.setItem('tracex_pref_dark_mode', String(darkMode));
+      localStorage.setItem('tracex_pref_theme', theme);
+      localStorage.setItem('tracex_pref_dark_mode', String(isDark));
       localStorage.setItem('tracex_pref_auto_archive', String(autoArchiveEvidence));
 
       if (res.providers) {
@@ -499,36 +488,37 @@ export const SettingsView: React.FC = () => {
       </div>
 
       {/* Appearance Section */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4">
-        <div className="flex items-center gap-2 text-sm font-bold text-slate-900 border-b border-slate-100 pb-3">
+      <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex items-center gap-2 text-sm font-bold text-slate-900 border-b border-slate-100 pb-3 dark:border-slate-800 dark:text-white">
           <Palette className="w-4 h-4 text-indigo-500" />
           <span>Appearance</span>
         </div>
 
-        <div className="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-100 text-xs">
+        <div className="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-100 text-xs dark:bg-slate-800/50 dark:border-slate-800">
           <div>
-            <div className="font-semibold text-slate-800">Interface Theme</div>
-            <div className="text-slate-500 text-[11px]">
-              {darkMode
+            <div className="font-semibold text-slate-800 dark:text-slate-200">Interface Theme</div>
+            <div className="text-slate-500 dark:text-slate-400 text-[11px]">
+              {isDark
                 ? 'High-Contrast SOC Dark theme (Optimized for low-light forensics operations).'
                 : 'High-Contrast SOC Light theme (Optimized for forensic triage clarity).'}
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <span className={`text-xs font-medium ${!darkMode ? 'text-blue-600 font-bold' : 'text-slate-500'}`}>Light</span>
+            <span className={`text-xs font-medium ${!isDark ? 'text-blue-600 font-bold' : 'text-slate-500'}`}>Light</span>
             <button
-              onClick={() => handleToggleTheme(!darkMode)}
+              type="button"
+              onClick={() => handleToggleTheme(!isDark)}
               className={`w-11 h-6 flex items-center rounded-full p-1 transition-colors cursor-pointer ${
-                darkMode ? 'bg-indigo-600' : 'bg-slate-300'
+                isDark ? 'bg-indigo-600' : 'bg-slate-300 dark:bg-slate-700'
               }`}
             >
               <div
                 className={`bg-white w-4 h-4 rounded-full shadow-md transform transition-transform ${
-                  darkMode ? 'translate-x-5' : 'translate-x-0'
+                  isDark ? 'translate-x-5' : 'translate-x-0'
                 }`}
               />
             </button>
-            <span className={`text-xs font-medium ${darkMode ? 'text-indigo-400 font-bold' : 'text-slate-500'}`}>Dark</span>
+            <span className={`text-xs font-medium ${isDark ? 'text-indigo-400 font-bold' : 'text-slate-500'}`}>Dark</span>
           </div>
         </div>
       </div>

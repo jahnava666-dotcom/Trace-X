@@ -37,7 +37,16 @@ export const App: React.FC = () => {
     | 'threat-intel'
     | 'reports'
     | 'settings'
-  >('landing');
+  >(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const tabParam = params.get('tab');
+      if (tabParam && ['dashboard', 'mailbox', 'analyze', 'investigations', 'evidence', 'threat-intel', 'reports', 'settings'].includes(tabParam)) {
+        return tabParam as any;
+      }
+    }
+    return 'landing';
+  });
 
   const [activeCase, setActiveCase] = useState<EmailInvestigationCase>(CASE_1024);
   const [casesList, setCasesList] = useState<EmailInvestigationCase[]>(RECENT_INVESTIGATIONS);
@@ -71,14 +80,6 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    // Synchronize saved theme preference
-    const savedTheme = localStorage.getItem('tracex_pref_theme');
-    if (savedTheme === 'dark' || (!savedTheme && localStorage.getItem('tracex_pref_dark_mode') === 'true')) {
-      document.documentElement.classList.add('dark');
-    } else {
-      document.documentElement.classList.remove('dark');
-    }
-
     const params = new URLSearchParams(window.location.search);
     const tabParam = params.get('tab');
     if (tabParam && ['dashboard', 'mailbox', 'analyze', 'investigations', 'evidence', 'threat-intel', 'reports', 'settings'].includes(tabParam)) {
