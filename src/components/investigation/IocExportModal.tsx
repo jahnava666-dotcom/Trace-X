@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { EmailInvestigationCase, ValidatedIocPackage, ValidatedIocItem } from '../../types/forensics';
-import { Modal } from '../common/Modal';
 import {
+  X,
   ShieldAlert,
   ShieldCheck,
   Shield,
@@ -48,6 +48,21 @@ export const IocExportModal: React.FC<IocExportModalProps> = ({
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [classificationFilter, setClassificationFilter] = useState<string>('All');
   const [typeFilter, setTypeFilter] = useState<string>('All');
+
+  // Handle Escape key and body scroll lock
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    if (isOpen) {
+      document.body.style.overflow = 'hidden';
+      window.addEventListener('keydown', handleKeyDown);
+    }
+    return () => {
+      document.body.style.overflow = 'auto';
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isOpen, onClose]);
 
   // Load validated IOC package from backend
   useEffect(() => {
@@ -141,13 +156,13 @@ export const IocExportModal: React.FC<IocExportModalProps> = ({
   const getClassificationBadgeClass = (classification: string) => {
     switch (classification) {
       case 'Confirmed malicious':
-        return 'bg-red-50 text-red-700 border-red-300 ring-1 ring-red-200';
+        return 'bg-red-500/10 text-red-400 border-red-500/30 ring-1 ring-red-500/20';
       case 'Suspicious':
-        return 'bg-amber-50 text-amber-700 border-amber-300 ring-1 ring-amber-200';
+        return 'bg-amber-500/10 text-amber-400 border-amber-500/30 ring-1 ring-amber-500/20';
       case 'Benign infrastructure':
-        return 'bg-emerald-50 text-emerald-700 border-emerald-300 ring-1 ring-emerald-200';
+        return 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30 ring-1 ring-emerald-500/20';
       default:
-        return 'bg-slate-100 text-slate-700 border-slate-300';
+        return 'bg-slate-800 text-slate-300 border-slate-700';
     }
   };
 
@@ -162,355 +177,391 @@ export const IocExportModal: React.FC<IocExportModalProps> = ({
       case 'low':
         return 'bg-blue-500 text-white';
       default:
-        return 'bg-slate-500 text-white';
+        return 'bg-slate-700 text-slate-200';
     }
   };
 
+  if (!isOpen) return null;
+
   return (
-    <Modal
-      isOpen={isOpen}
-      onClose={onClose}
-      title="IOC Threat Intelligence Export"
-      subtitle={`${caseData.caseId} • Actionable Cyber Threat Intelligence (CTI)`}
-      maxWidth="5xl"
-    >
-      <div className="space-y-6">
-        {/* Intelligence Header Bar */}
-        <div className="rounded-2xl border border-slate-800 bg-slate-950 p-5 text-white shadow-lg space-y-4">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-800/80 pb-4">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <span className="flex h-2.5 w-2.5 rounded-full bg-blue-500 animate-pulse"></span>
-                <span className="text-[11px] font-mono uppercase tracking-widest text-slate-400">
-                  TRACE-X Threat Intelligence Core
-                </span>
-                <span className="text-xs font-mono px-2 py-0.5 rounded bg-blue-900/60 text-blue-300 border border-blue-700/50">
-                  {caseData.caseId}
-                </span>
-              </div>
-              <h2 className="text-lg font-extrabold text-white tracking-tight">
-                Curated Indicators of Compromise (IOC) Package
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 md:p-6 overflow-hidden">
+      {/* Backdrop */}
+      <div
+        onClick={onClose}
+        className="fixed inset-0 bg-slate-950/75 backdrop-blur-sm transition-opacity"
+        aria-hidden="true"
+      />
+
+      {/* Responsive Modal Card */}
+      <div className="relative w-full max-w-[96vw] sm:max-w-[92vw] md:max-w-4xl lg:max-w-5xl xl:max-w-6xl max-h-[94vh] sm:max-h-[90vh] flex flex-col rounded-2xl border border-slate-800 bg-slate-950 text-white shadow-2xl overflow-hidden z-10 transition-all">
+        
+        {/* Sticky Header Bar - Clean Responsive Alignment */}
+        <div className="flex-shrink-0 flex items-center justify-between border-b border-slate-800/80 bg-slate-950 px-3.5 py-3 sm:px-6 sm:py-4 gap-2 sm:gap-4">
+          <div className="flex items-center gap-2 sm:gap-3 flex-wrap min-w-0">
+            <div className="flex items-center gap-1.5 flex-shrink-0">
+              <span className="flex h-2 w-2 rounded-full bg-blue-500 animate-pulse" />
+              <h2 className="text-sm sm:text-base font-extrabold text-white tracking-tight truncate">
+                IOC Threat Intelligence Export
               </h2>
-              <p className="text-xs text-slate-400">
-                Generated: <span className="font-mono text-slate-300">{iocPackage?.header.generatedAt || 'Live Generated'}</span> • Evaluated against RFC-1918, RFC-1122, and enterprise delivery boundary standards.
-              </p>
+            </div>
+            
+            <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-blue-900/60 text-blue-300 border border-blue-700/50 whitespace-nowrap">
+              {caseData.caseId}
+            </span>
+
+            {/* TLP Classification */}
+            <div className="inline-flex px-2 sm:px-2.5 py-0.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-300 text-[10px] sm:text-xs font-bold font-mono whitespace-nowrap truncate max-w-[200px] sm:max-w-none">
+              {iocPackage?.header.classification || 'TLP:AMBER — ACTIONABLE CTI'}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-shrink-0">
+            {/* Confidence Meter */}
+            <div className="hidden md:flex items-center px-2.5 py-1 rounded-lg border border-slate-800 bg-slate-900 text-xs">
+              <span className="text-slate-400 mr-1.5 text-[11px]">Avg Confidence:</span>
+              <span className="font-mono font-bold text-emerald-400">
+                {iocPackage?.header.confidenceLevel || '90%'}
+              </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3">
-              {/* TLP Classification */}
-              <div className="px-3 py-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-300 text-xs font-bold font-mono">
-                {iocPackage?.header.classification || 'TLP:AMBER — ACTIONABLE CTI'}
+            {/* Close Button */}
+            <button
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer"
+              aria-label="Close modal"
+              title="Close modal (Esc)"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Scrollable Modal Content Body */}
+        <div className="flex-1 overflow-y-auto overscroll-contain p-3.5 sm:p-5 md:p-6 space-y-4 sm:space-y-5">
+          
+          {/* Intelligence Header Description */}
+          <div className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-3 sm:p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-white tracking-tight">
+                  Curated Indicators of Compromise (IOC) Telemetry
+                </h3>
+                <p className="text-[11px] sm:text-xs text-slate-400">
+                  Generated: <span className="font-mono text-slate-300">{iocPackage?.header.generatedAt || 'Live Generated'}</span> • Evaluated against RFC-1918, RFC-1122, and enterprise delivery boundary standards.
+                </p>
               </div>
 
-              {/* Confidence Meter */}
-              <div className="px-3 py-1.5 rounded-xl border border-slate-800 bg-slate-900 text-xs">
-                <span className="text-slate-400 mr-1.5">Avg Confidence:</span>
-                <span className="font-mono font-bold text-emerald-400">
+              <div className="flex items-center gap-2 md:hidden pt-1 sm:pt-0">
+                <span className="text-[11px] text-slate-400">Confidence:</span>
+                <span className="font-mono font-bold text-xs text-emerald-400">
                   {iocPackage?.header.confidenceLevel || '90%'}
                 </span>
               </div>
             </div>
+
+            {/* Section A: Threat Intelligence Metrics Cards (Responsive Grid) */}
+            <div className="grid grid-cols-2 xs:grid-cols-3 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-3 pt-1">
+              <div className="p-2.5 sm:p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-0.5 sm:space-y-1 min-w-0">
+                <span className="text-[10px] sm:text-[11px] uppercase font-bold text-slate-400 block truncate">Validated IOCs</span>
+                <div className="text-lg sm:text-xl font-bold font-mono text-white truncate">
+                  {iocPackage?.summary.totalValidatedIocs ?? 0}
+                </div>
+                <span className="text-[9px] sm:text-[10px] text-slate-400 block truncate">Total Analyzed</span>
+              </div>
+
+              <div className="p-2.5 sm:p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-0.5 sm:space-y-1 min-w-0">
+                <span className="text-[10px] sm:text-[11px] uppercase font-bold text-red-400 block truncate">Malicious IPs</span>
+                <div className={`text-lg sm:text-xl font-bold font-mono truncate ${(iocPackage?.summary.maliciousIpCount || 0) > 0 ? 'text-red-400' : 'text-slate-400'}`}>
+                  {iocPackage?.summary.maliciousIpCount ?? 0}
+                </div>
+                <span className="text-[9px] sm:text-[10px] text-slate-400 block truncate">Threat IPs</span>
+              </div>
+
+              <div className="p-2.5 sm:p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-0.5 sm:space-y-1 min-w-0">
+                <span className="text-[10px] sm:text-[11px] uppercase font-bold text-amber-400 block truncate">Suspicious Domains</span>
+                <div className={`text-lg sm:text-xl font-bold font-mono truncate ${(iocPackage?.summary.suspiciousDomainCount || 0) > 0 ? 'text-amber-400' : 'text-slate-400'}`}>
+                  {iocPackage?.summary.suspiciousDomainCount ?? 0}
+                </div>
+                <span className="text-[9px] sm:text-[10px] text-slate-400 block truncate">Sender / Redirect</span>
+              </div>
+
+              <div className="p-2.5 sm:p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-0.5 sm:space-y-1 min-w-0">
+                <span className="text-[10px] sm:text-[11px] uppercase font-bold text-red-400 block truncate">Malicious URLs</span>
+                <div className={`text-lg sm:text-xl font-bold font-mono truncate ${(iocPackage?.summary.maliciousUrlCount || 0) > 0 ? 'text-red-400' : 'text-slate-400'}`}>
+                  {iocPackage?.summary.maliciousUrlCount ?? 0}
+                </div>
+                <span className="text-[9px] sm:text-[10px] text-slate-400 block truncate">Phishing Links</span>
+              </div>
+
+              <div className="p-2.5 sm:p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-0.5 sm:space-y-1 min-w-0">
+                <span className="text-[10px] sm:text-[11px] uppercase font-bold text-blue-400 block truncate">Payload Hashes</span>
+                <div className="text-lg sm:text-xl font-bold font-mono text-blue-400 truncate">
+                  {iocPackage?.summary.fileHashCount ?? 0}
+                </div>
+                <span className="text-[9px] sm:text-[10px] text-slate-400 block truncate">SHA-256 Hashes</span>
+              </div>
+
+              <div className="p-2.5 sm:p-3 rounded-xl bg-slate-900 border border-slate-800 space-y-0.5 sm:space-y-1 min-w-0">
+                <span className="text-[10px] sm:text-[11px] uppercase font-bold text-emerald-400 block truncate">High Confidence</span>
+                <div className="text-lg sm:text-xl font-bold font-mono text-emerald-400 truncate">
+                  {iocPackage?.summary.highConfidenceIndicators ?? 0}
+                </div>
+                <span className="text-[9px] sm:text-[10px] text-slate-400 block truncate">Score &ge; 80%</span>
+              </div>
+            </div>
           </div>
 
-          {/* Section A: Threat Intelligence Metrics Cards */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 pt-1">
-            <div className="p-3 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1">
-              <span className="text-[10px] uppercase font-bold text-slate-400">Validated IOCs</span>
-              <div className="text-xl font-bold font-mono text-white">
-                {iocPackage?.summary.totalValidatedIocs ?? 0}
-              </div>
-              <span className="text-[9px] text-slate-400">Total Analyzed</span>
+          {/* Section D: Direct Export Options Bar (Responsive Grid / Flex) */}
+          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3 sm:p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="space-y-0.5 min-w-0">
+              <h4 className="text-xs font-bold text-white flex items-center gap-1.5">
+                <Terminal className="w-3.5 h-3.5 text-blue-400 flex-shrink-0" />
+                <span className="truncate">SIEM / Firewall Ingestion & Threat Sharing Exports</span>
+              </h4>
+              <p className="text-[11px] text-slate-400">
+                Download machine-parsable intelligence packages formatted for automated security tooling.
+              </p>
             </div>
 
-            <div className="p-3 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1">
-              <span className="text-[10px] uppercase font-bold text-red-400">Malicious IPs</span>
-              <div className={`text-xl font-bold font-mono ${(iocPackage?.summary.maliciousIpCount || 0) > 0 ? 'text-red-400' : 'text-slate-400'}`}>
-                {iocPackage?.summary.maliciousIpCount ?? 0}
-              </div>
-              <span className="text-[9px] text-slate-400">External Threat IPs</span>
-            </div>
-
-            <div className="p-3 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1">
-              <span className="text-[10px] uppercase font-bold text-amber-400">Suspicious Domains</span>
-              <div className={`text-xl font-bold font-mono ${(iocPackage?.summary.suspiciousDomainCount || 0) > 0 ? 'text-amber-400' : 'text-slate-400'}`}>
-                {iocPackage?.summary.suspiciousDomainCount ?? 0}
-              </div>
-              <span className="text-[9px] text-slate-400">Sender / Redirect</span>
-            </div>
-
-            <div className="p-3 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1">
-              <span className="text-[10px] uppercase font-bold text-red-400">Malicious URLs</span>
-              <div className={`text-xl font-bold font-mono ${(iocPackage?.summary.maliciousUrlCount || 0) > 0 ? 'text-red-400' : 'text-slate-400'}`}>
-                {iocPackage?.summary.maliciousUrlCount ?? 0}
-              </div>
-              <span className="text-[9px] text-slate-400">Phishing Links</span>
-            </div>
-
-            <div className="p-3 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1">
-              <span className="text-[10px] uppercase font-bold text-blue-400">Payload Hashes</span>
-              <div className="text-xl font-bold font-mono text-blue-400">
-                {iocPackage?.summary.fileHashCount ?? 0}
-              </div>
-              <span className="text-[9px] text-slate-400">SHA-256 Hashes</span>
-            </div>
-
-            <div className="p-3 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1">
-              <span className="text-[10px] uppercase font-bold text-emerald-400">High Confidence</span>
-              <div className="text-xl font-bold font-mono text-emerald-400">
-                {iocPackage?.summary.highConfidenceIndicators ?? 0}
-              </div>
-              <span className="text-[9px] text-slate-400">Score &ge; 80%</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Section D: Direct Export Options Bar (Top Access) */}
-        <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 flex flex-col md:flex-row items-center justify-between gap-4">
-          <div className="space-y-0.5">
-            <h4 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
-              <Terminal className="w-3.5 h-3.5 text-blue-600" />
-              <span>SIEM / Firewall Ingestion & Threat Sharing Exports</span>
-            </h4>
-            <p className="text-[11px] text-slate-500">
-              Download clean, machine-parsable intelligence packages formatted for automated security tooling.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
-            <button
-              onClick={() => handleDownload('stix')}
-              disabled={downloadingFormat === 'stix'}
-              className="flex-1 md:flex-initial inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 text-xs font-bold text-white hover:bg-slate-800 shadow-sm transition-all cursor-pointer"
-              title="Download OASIS STIX 2.1 JSON Threat Intelligence Bundle"
-            >
-              <FileCode className="w-3.5 h-3.5 text-blue-400" />
-              <span>{downloadSuccess === 'stix' ? 'Exported!' : downloadingFormat === 'stix' ? 'Exporting...' : 'STIX 2.1 JSON'}</span>
-            </button>
-
-            <button
-              onClick={() => handleDownload('json')}
-              disabled={downloadingFormat === 'json'}
-              className="flex-1 md:flex-initial inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-700 hover:bg-slate-100 shadow-xs transition-all cursor-pointer"
-              title="Download Full Structured JSON"
-            >
-              <FileCode className="w-3.5 h-3.5 text-slate-600" />
-              <span>{downloadSuccess === 'json' ? 'Exported!' : downloadingFormat === 'json' ? 'Exporting...' : 'Standard JSON'}</span>
-            </button>
-
-            <button
-              onClick={() => handleDownload('csv')}
-              disabled={downloadingFormat === 'csv'}
-              className="flex-1 md:flex-initial inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-700 hover:bg-slate-100 shadow-xs transition-all cursor-pointer"
-              title="Download RFC-4180 CSV Spreadsheet"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-              <span>{downloadSuccess === 'csv' ? 'Exported!' : downloadingFormat === 'csv' ? 'Exporting...' : 'CSV Table'}</span>
-            </button>
-
-            <button
-              onClick={() => handleDownload('txt')}
-              disabled={downloadingFormat === 'txt'}
-              className="flex-1 md:flex-initial inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-700 hover:bg-slate-100 shadow-xs transition-all cursor-pointer"
-              title="Download Firewall / Blocklist Plain Text"
-            >
-              <FileText className="w-3.5 h-3.5 text-amber-600" />
-              <span>{downloadSuccess === 'txt' ? 'Exported!' : downloadingFormat === 'txt' ? 'Exporting...' : 'Blocklist TXT'}</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Filters & Search Toolbar */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-200 pb-3">
-          {/* Classification Pills */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] font-bold text-slate-400 uppercase mr-1">Classification:</span>
-            {['All', 'Confirmed malicious', 'Suspicious', 'Informational', 'Benign infrastructure'].map((c) => (
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full md:w-auto">
               <button
-                key={c}
-                onClick={() => setClassificationFilter(c)}
-                className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                  classificationFilter === c
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                }`}
+                onClick={() => handleDownload('stix')}
+                disabled={downloadingFormat === 'stix'}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-blue-600 text-xs font-bold text-white hover:bg-blue-700 shadow-sm transition-all cursor-pointer truncate"
+                title="Download OASIS STIX 2.1 JSON Threat Intelligence Bundle"
               >
-                {c === 'All' ? 'All' : c}
+                <FileCode className="w-3.5 h-3.5 text-blue-200 flex-shrink-0" />
+                <span className="truncate">{downloadSuccess === 'stix' ? 'Exported!' : downloadingFormat === 'stix' ? 'Exporting...' : 'STIX 2.1 JSON'}</span>
               </button>
-            ))}
+
+              <button
+                onClick={() => handleDownload('json')}
+                disabled={downloadingFormat === 'json'}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-700 bg-slate-800 text-xs font-bold text-slate-200 hover:bg-slate-700 shadow-xs transition-all cursor-pointer truncate"
+                title="Download Full Structured JSON"
+              >
+                <FileCode className="w-3.5 h-3.5 text-slate-400 flex-shrink-0" />
+                <span className="truncate">{downloadSuccess === 'json' ? 'Exported!' : downloadingFormat === 'json' ? 'Exporting...' : 'Standard JSON'}</span>
+              </button>
+
+              <button
+                onClick={() => handleDownload('csv')}
+                disabled={downloadingFormat === 'csv'}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-700 bg-slate-800 text-xs font-bold text-slate-200 hover:bg-slate-700 shadow-xs transition-all cursor-pointer truncate"
+                title="Download RFC-4180 CSV Spreadsheet"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
+                <span className="truncate">{downloadSuccess === 'csv' ? 'Exported!' : downloadingFormat === 'csv' ? 'Exporting...' : 'CSV Table'}</span>
+              </button>
+
+              <button
+                onClick={() => handleDownload('txt')}
+                disabled={downloadingFormat === 'txt'}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-700 bg-slate-800 text-xs font-bold text-slate-200 hover:bg-slate-700 shadow-xs transition-all cursor-pointer truncate"
+                title="Download Firewall / Blocklist Plain Text"
+              >
+                <FileText className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
+                <span className="truncate">{downloadSuccess === 'txt' ? 'Exported!' : downloadingFormat === 'txt' ? 'Exporting...' : 'Blocklist TXT'}</span>
+              </button>
+            </div>
           </div>
 
-          {/* Type Pills & Search Input */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg text-xs font-semibold text-slate-600">
-              {['All', 'IP Address', 'Domain', 'URL', 'File Hash'].map((t) => (
+          {/* Filters & Search Toolbar (Responsive Wrap) */}
+          <div className="flex flex-col gap-3 border-b border-slate-800 pb-3">
+            {/* Classification Pills */}
+            <div className="flex flex-wrap items-center gap-1 sm:gap-1.5">
+              <span className="text-[11px] font-bold text-slate-400 uppercase mr-1">Classification:</span>
+              {['All', 'Confirmed malicious', 'Suspicious', 'Informational', 'Benign infrastructure'].map((c) => (
                 <button
-                  key={t}
-                  onClick={() => setTypeFilter(t)}
-                  className={`px-2 py-0.5 rounded-md transition-all cursor-pointer ${
-                    typeFilter === t ? 'bg-white text-blue-700 shadow-xs font-bold' : 'hover:text-slate-900'
+                  key={c}
+                  onClick={() => setClassificationFilter(c)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                    classificationFilter === c
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-white hover:bg-slate-800'
                   }`}
                 >
-                  {t}
+                  {c === 'All' ? 'All' : c}
                 </button>
               ))}
             </div>
 
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search indicator or reason..."
-                className="pl-8 pr-3 py-1 rounded-lg border border-slate-200 bg-white text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 w-48 sm:w-56"
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* Section B: Categorized Indicators Table */}
-        <div className="max-h-[50vh] overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xs">
-          {loading ? (
-            <div className="p-12 text-center text-slate-500 text-xs">
-              <div className="inline-block w-6 h-6 border-2 border-blue-600 border-t-transparent rounded-full animate-spin mb-2"></div>
-              <p>Validating and curating threat intelligence indicators...</p>
-            </div>
-          ) : filteredIndicators.length === 0 ? (
-            <div className="p-12 text-center text-slate-500 text-xs space-y-1">
-              <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-1" />
-              <p className="font-bold text-slate-700">No indicators match current filter.</p>
-              <p className="text-[11px] text-slate-400">All observed telemetry validated as safe delivery infrastructure or filtered by criteria.</p>
-            </div>
-          ) : (
-            <table className="w-full text-left text-xs border-collapse">
-              <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500 sticky top-0 z-10">
-                <tr>
-                  <th className="py-2.5 px-3">Type</th>
-                  <th className="py-2.5 px-3">Indicator Value</th>
-                  <th className="py-2.5 px-3">Classification</th>
-                  <th className="py-2.5 px-3">Severity</th>
-                  <th className="py-2.5 px-3">Confidence</th>
-                  <th className="py-2.5 px-3">Classification Reason & Forensic Context</th>
-                  <th className="py-2.5 px-3 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filteredIndicators.map((item, idx) => {
-                  const isCopied = copiedValue === item.value;
-                  return (
-                    <tr key={`${item.value}-${idx}`} className="hover:bg-slate-50/80 transition-colors">
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
-                          {item.type === 'IP Address' ? (
-                            <Server className="w-3.5 h-3.5 text-blue-600" />
-                          ) : item.type === 'Domain' ? (
-                            <Globe className="w-3.5 h-3.5 text-indigo-600" />
-                          ) : item.type === 'URL' ? (
-                            <Link2 className="w-3.5 h-3.5 text-amber-600" />
-                          ) : (
-                            <Hash className="w-3.5 h-3.5 text-emerald-600" />
-                          )}
-                          <span>{item.type}</span>
-                        </span>
-                      </td>
-
-                      <td className="py-2.5 px-3 font-mono font-bold text-slate-900 break-all max-w-xs">
-                        {item.value}
-                      </td>
-
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${getClassificationBadgeClass(item.classification)}`}>
-                          {item.classification}
-                        </span>
-                      </td>
-
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        <span className={`inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-bold uppercase ${getSeverityBadgeClass(item.severity)}`}>
-                          {item.severity}
-                        </span>
-                      </td>
-
-                      <td className="py-2.5 px-3 whitespace-nowrap font-mono text-xs">
-                        <div className="flex items-center gap-1.5">
-                          <div className="w-12 bg-slate-100 h-1.5 rounded-full overflow-hidden">
-                            <div
-                              className={`h-full ${item.confidence >= 80 ? 'bg-emerald-500' : item.confidence >= 60 ? 'bg-blue-500' : 'bg-slate-400'}`}
-                              style={{ width: `${item.confidence}%` }}
-                            ></div>
-                          </div>
-                          <span className="text-[11px] font-bold text-slate-600">{item.confidence}%</span>
-                        </div>
-                      </td>
-
-                      <td className="py-2.5 px-3 text-[11px] text-slate-600 max-w-md">
-                        <p className="leading-snug">{item.reason}</p>
-                        <span className="text-[10px] text-slate-400 mt-0.5 block">
-                          Source: {item.source} • Target: {item.associatedTarget}
-                        </span>
-                      </td>
-
-                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={(e) => handleCopy(item.value, e)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 text-[11px] font-semibold transition-all cursor-pointer"
-                          title="Copy indicator value to clipboard"
-                        >
-                          {isCopied ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3 text-slate-500" />}
-                          <span>{isCopied ? 'Copied' : 'Copy'}</span>
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          )}
-        </div>
-
-        {/* Section C: Threat Context & Analyst Rationale Drawer */}
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-3">
-          <div className="flex items-center gap-2 border-b border-slate-100 pb-2">
-            <Info className="w-4 h-4 text-blue-600" />
-            <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-              Threat Context, ASN Routing & Analyst Attestation
-            </h3>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs text-slate-700">
-            <div className="space-y-2 bg-slate-50 p-3.5 rounded-xl border border-slate-100">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Observed Threat Association</span>
-              <div>
-                <strong>Associated Campaign:</strong>{' '}
-                <span className="font-semibold text-slate-800">
-                  {iocPackage?.threatContext.associatedCampaigns || 'N/A'}
-                </span>
+            {/* Type Pills & Search Bar */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-lg text-xs font-semibold text-slate-400">
+                {['All', 'IP Address', 'Domain', 'URL', 'File Hash'].map((t) => (
+                  <button
+                    key={t}
+                    onClick={() => setTypeFilter(t)}
+                    className={`px-2 py-0.5 rounded-md transition-all cursor-pointer whitespace-nowrap ${
+                      typeFilter === t ? 'bg-slate-800 text-blue-400 shadow-xs font-bold' : 'hover:text-white'
+                    }`}
+                  >
+                    {t}
+                  </button>
+                ))}
               </div>
-              <div>
-                <strong>Network Routing / Autonomous Systems:</strong>
-                <div className="flex flex-wrap gap-1 mt-1">
-                  {iocPackage?.threatContext.hostingAndAsn.map((asn, i) => (
-                    <span key={i} className="font-mono text-[10px] bg-white px-2 py-0.5 rounded border border-slate-200 text-slate-700">
-                      {asn}
-                    </span>
-                  ))}
+
+              <div className="relative w-full sm:w-64">
+                <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search indicator or reason..."
+                  className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-800 bg-slate-900 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Section B: Categorized Indicators Table (Contained with internal horizontal scroll) */}
+          <div className="rounded-xl border border-slate-800 bg-slate-900/60 shadow-xs overflow-hidden">
+            {loading ? (
+              <div className="p-12 text-center text-slate-400 text-xs">
+                <div className="inline-block w-6 h-6 border-2 border-blue-500 border-t-transparent rounded-full animate-spin mb-2" />
+                <p>Validating and curating threat intelligence indicators...</p>
+              </div>
+            ) : filteredIndicators.length === 0 ? (
+              <div className="p-12 text-center text-slate-400 text-xs space-y-1">
+                <CheckCircle2 className="w-8 h-8 text-emerald-400 mx-auto mb-1" />
+                <p className="font-bold text-slate-200">No indicators match current filter.</p>
+                <p className="text-[11px] text-slate-500">All observed telemetry validated as safe delivery infrastructure or filtered by criteria.</p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto max-h-[46vh] sm:max-h-[50vh] overscroll-contain">
+                <table className="min-w-[760px] w-full text-left text-xs border-collapse">
+                  <thead className="bg-slate-950/90 border-b border-slate-800 text-[11px] font-bold uppercase tracking-wider text-slate-400 sticky top-0 z-10 backdrop-blur-xs">
+                    <tr>
+                      <th className="py-2.5 px-3 w-28">Type</th>
+                      <th className="py-2.5 px-3 min-w-[160px]">Indicator Value</th>
+                      <th className="py-2.5 px-3 w-36">Classification</th>
+                      <th className="py-2.5 px-3 w-20">Severity</th>
+                      <th className="py-2.5 px-3 w-24">Confidence</th>
+                      <th className="py-2.5 px-3 min-w-[220px]">Classification Reason & Forensic Context</th>
+                      <th className="py-2.5 px-3 text-right w-20">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/80">
+                    {filteredIndicators.map((item, idx) => {
+                      const isCopied = copiedValue === item.value;
+                      return (
+                        <tr key={`${item.value}-${idx}`} className="hover:bg-slate-800/50 transition-colors">
+                          <td className="py-2.5 px-3 whitespace-nowrap">
+                            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-300">
+                              {item.type === 'IP Address' ? (
+                                <Server className="w-3.5 h-3.5 text-blue-400 flex-shrink-0" />
+                              ) : item.type === 'Domain' ? (
+                                <Globe className="w-3.5 h-3.5 text-indigo-400 flex-shrink-0" />
+                              ) : item.type === 'URL' ? (
+                                <Link2 className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
+                              ) : (
+                                <Hash className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
+                              )}
+                              <span>{item.type}</span>
+                            </span>
+                          </td>
+
+                          <td className="py-2.5 px-3 font-mono font-bold text-slate-100 break-all max-w-xs">
+                            {item.value}
+                          </td>
+
+                          <td className="py-2.5 px-3 whitespace-nowrap">
+                            <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${getClassificationBadgeClass(item.classification)}`}>
+                              {item.classification}
+                            </span>
+                          </td>
+
+                          <td className="py-2.5 px-3 whitespace-nowrap">
+                            <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${getSeverityBadgeClass(item.severity)}`}>
+                              {item.severity}
+                            </span>
+                          </td>
+
+                          <td className="py-2.5 px-3 whitespace-nowrap font-mono text-xs">
+                            <div className="flex items-center gap-1.5">
+                              <div className="w-12 bg-slate-800 h-1.5 rounded-full overflow-hidden">
+                                <div
+                                  className={`h-full ${item.confidence >= 80 ? 'bg-emerald-500' : item.confidence >= 60 ? 'bg-blue-500' : 'bg-slate-500'}`}
+                                  style={{ width: `${item.confidence}%` }}
+                                />
+                              </div>
+                              <span className="text-[11px] font-bold text-slate-300">{item.confidence}%</span>
+                            </div>
+                          </td>
+
+                          <td className="py-2.5 px-3 text-[11px] text-slate-300 max-w-md">
+                            <p className="leading-snug">{item.reason}</p>
+                            <span className="text-[10px] text-slate-500 mt-0.5 block">
+                              Source: {item.source} • Target: {item.associatedTarget}
+                            </span>
+                          </td>
+
+                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={(e) => handleCopy(item.value, e)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700 text-[11px] font-semibold transition-all cursor-pointer"
+                              title="Copy indicator value to clipboard"
+                            >
+                              {isCopied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3 text-slate-400" />}
+                              <span>{isCopied ? 'Copied' : 'Copy'}</span>
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Section C: Threat Context & Analyst Rationale Drawer (Responsive Grid) */}
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 sm:p-5 shadow-xs space-y-3">
+            <div className="flex items-center gap-2 border-b border-slate-800 pb-2">
+              <Info className="w-4 h-4 text-blue-400 flex-shrink-0" />
+              <h3 className="text-xs font-bold text-white uppercase tracking-wider truncate">
+                Threat Context, ASN Routing & Analyst Attestation
+              </h3>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4 text-xs text-slate-300">
+              <div className="space-y-2 bg-slate-950/60 p-3 sm:p-3.5 rounded-xl border border-slate-800/80 min-w-0">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Observed Threat Association</span>
+                <div className="break-words">
+                  <strong className="text-slate-400">Associated Campaign:</strong>{' '}
+                  <span className="font-semibold text-white">
+                    {iocPackage?.threatContext.associatedCampaigns || 'N/A'}
+                  </span>
+                </div>
+                <div>
+                  <strong className="text-slate-400">Network Routing / Autonomous Systems:</strong>
+                  <div className="flex flex-wrap gap-1 mt-1">
+                    {iocPackage?.threatContext.hostingAndAsn.map((asn, i) => (
+                      <span key={i} className="font-mono text-[10px] bg-slate-900 px-2 py-0.5 rounded border border-slate-700 text-slate-300 break-all">
+                        {asn}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2 bg-slate-950/60 p-3 sm:p-3.5 rounded-xl border border-slate-800/80 min-w-0">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Analyst Integrity Notes</span>
+                <p className="text-[11px] text-slate-300 leading-relaxed">
+                  {iocPackage?.threatContext.analystNotes}
+                </p>
+                <div className="text-[10px] text-slate-500 pt-1 border-t border-slate-800">
+                  Validated against RFC-1122, RFC-1918, RFC-6890, and RFC-5322 trust boundary logic. Zero fabricated indicators or fictitious threat actor affiliations.
                 </div>
               </div>
             </div>
-
-            <div className="space-y-2 bg-slate-50 p-3.5 rounded-xl border border-slate-100">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Analyst Integrity Notes</span>
-              <p className="text-[11px] text-slate-600 leading-relaxed">
-                {iocPackage?.threatContext.analystNotes}
-              </p>
-              <div className="text-[10px] text-slate-400 pt-1 border-t border-slate-200">
-                Validated against RFC-1122, RFC-1918, RFC-6890, and RFC-5322 trust boundary logic. Zero fabricated indicators or fictitious threat actor affiliations.
-              </div>
-            </div>
           </div>
+
         </div>
       </div>
-    </Modal>
+    </div>
   );
 };
 
