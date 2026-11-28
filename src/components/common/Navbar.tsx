@@ -20,7 +20,6 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { AuthModal } from '../auth/AuthModal';
-import { testSupabaseConnection } from '../../lib/supabase';
 import { apiClient, AppNotification, GlobalSearchResult } from '../../api/client';
 import { EmailInvestigationCase } from '../../types/forensics';
 import { RiskBadge } from '../common/RiskBadge';
@@ -43,14 +42,16 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
 
-  // Supabase live verification state
-  const [supabaseState, setSupabaseState] = useState<{
+  // Backend Core Engine live verification state
+  const [coreEngineState, setCoreEngineState] = useState<{
     verified: boolean;
     label: string;
+    details: string;
     isOnline: boolean;
   }>({
     verified: false,
     label: 'Checking Engine...',
+    details: 'Verifying core forensic engine and SQLite database',
     isOnline: false
   });
 
@@ -66,29 +67,41 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
 
-  // 1. Verify Supabase connection genuinely on mount
+  // 1. Verify Core Engine & Database genuinely on mount
   useEffect(() => {
     let active = true;
-    testSupabaseConnection().then((res) => {
+    apiClient.checkHealth().then((res) => {
       if (!active) return;
-      if (res.connected) {
-        setSupabaseState({
+      if (res.status === 'ok' || res.status === 'operational') {
+        const dbName = res.database === 'sqlite' || res.database === 'connected' ? 'Local SQLite Engine' : res.database || 'SQLite';
+        setCoreEngineState({
           verified: true,
-          label: user ? 'Supabase RLS Active' : 'Supabase Connected',
+          label: 'TRACE-X Core Operational',
+          details: `${dbName} | v${res.version || '1.0.0'}`,
           isOnline: true
         });
       } else {
-        setSupabaseState({
+        setCoreEngineState({
           verified: true,
-          label: 'Local SQLite Engine',
+          label: 'Core Engine Offline',
+          details: 'Unable to communicate with local forensic backend',
           isOnline: false
         });
       }
+    }).catch(() => {
+      if (!active) return;
+      setCoreEngineState({
+        verified: true,
+        label: 'Core Engine Offline',
+        details: 'Unable to communicate with local forensic backend',
+        isOnline: false
+      });
     });
+
     return () => {
       active = false;
     };
-  }, [user]);
+  }, []);
 
   // 2. Load genuine notifications from backend API
   useEffect(() => {
@@ -181,22 +194,18 @@ export const Navbar: React.FC<NavbarProps> = ({
   };
 
   const getInitials = () => {
-    if (profile?.full_name) {
-      return profile.full_name
-        .split(' ')
-        .map((n) => n[0])
-        .join('')
-        .toUpperCase()
-        .substring(0, 2);
-    }
-    if (user?.email) {
-      return user.email.substring(0, 2).toUpperCase();
-    }
-    return 'AC';
+    const rawName = profile?.full_name || (typeof window !== 'undefined' ? localStorage.getItem('tracex_analyst_name') : null) || user?.email || 'SOC';
+    return rawName
+      .split(' ')
+      .map((n) => n[0])
+      .filter(Boolean)
+      .join('')
+      .toUpperCase()
+      .substring(0, 2) || 'SA';
   };
 
-  const displayName = profile?.full_name || user?.email?.split('@')[0] || 'Alex Carter';
-  const displayRole = profile?.role ? `${profile.role.replace('_', ' ').toUpperCase()}` : 'SOC Analyst';
+  const displayName = profile?.full_name || (typeof window !== 'undefined' ? localStorage.getItem('tracex_analyst_name') : null) || user?.email?.split('@')[0] || 'SOC Lead Analyst';
+  const displayRole = profile?.role ? `${profile.role.replace('_', ' ').toUpperCase()}` : 'SOC Analyst Tier 2';
 
   return (
     <>
@@ -359,19 +368,19 @@ export const Navbar: React.FC<NavbarProps> = ({
         <div className="flex items-center gap-3">
           {/* Verified Status Indicator */}
           <div
-            className={`hidden xl:flex items-center gap-2 px-2.5 py-1 rounded-full text-xs font-medium border ${
-              supabaseState.isOnline
+            className={`hidden xl:flex items-center gap-2 px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
+              coreEngineState.isOnline
                 ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                : 'bg-blue-50 border-blue-200 text-blue-700'
+                : 'bg-rose-50 border-rose-200 text-rose-700'
             }`}
-            title={supabaseState.verified ? supabaseState.label : 'Verifying connection...'}
+            title={coreEngineState.verified ? `${coreEngineState.label} (${coreEngineState.details})` : 'Verifying core engine...'}
           >
             <span
               className={`h-2 w-2 rounded-full ${
-                supabaseState.isOnline ? 'bg-emerald-500 animate-pulse' : 'bg-blue-500'
+                coreEngineState.isOnline ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'
               }`}
             ></span>
-            <span>{supabaseState.label}</span>
+            <span className="font-semibold">{coreEngineState.label}</span>
           </div>
 
           {/* Notification Bell */}

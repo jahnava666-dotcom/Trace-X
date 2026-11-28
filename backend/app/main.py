@@ -15,7 +15,8 @@ from .api.routes import (
     reports,
     ai_assistant,
     chat,
-    gmail
+    gmail,
+    settings as settings_route
 )
 
 @asynccontextmanager
@@ -80,6 +81,7 @@ app.include_router(reports.router, prefix=settings.API_V1_PREFIX)
 app.include_router(ai_assistant.router, prefix=settings.API_V1_PREFIX)
 app.include_router(chat.router, prefix=settings.API_V1_PREFIX)
 app.include_router(gmail.router, prefix=settings.API_V1_PREFIX)
+app.include_router(settings_route.router, prefix=settings.API_V1_PREFIX)
 
 @app.get("/")
 def root():

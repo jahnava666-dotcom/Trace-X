@@ -6,6 +6,16 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="TRACE-X - AI-Powered Email Threat Detection, Geolocation and Forensic Intelligence Platform. Detect. Trace. Investigate." />
     <title>TRACE-X | AI-Powered Email Threat Detection, Geolocation & Forensic Intelligence Platform</title>
+    <script>
+      (function() {
+        var t = localStorage.getItem('tracex_pref_theme');
+        if (t === 'dark' || (!t && localStorage.getItem('tracex_pref_dark_mode') === 'true')) {
+          document.documentElement.classList.add('dark');
+        } else {
+          document.documentElement.classList.remove('dark');
+        }
+      })();
+    </script>
   </head>
   <body class="bg-slate-50 text-slate-900 min-h-screen">
     <div id="root"></div>

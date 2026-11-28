@@ -71,6 +71,14 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    // Synchronize saved theme preference
+    const savedTheme = localStorage.getItem('tracex_pref_theme');
+    if (savedTheme === 'dark' || (!savedTheme && localStorage.getItem('tracex_pref_dark_mode') === 'true')) {
+      document.documentElement.classList.add('dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+    }
+
     const params = new URLSearchParams(window.location.search);
     const tabParam = params.get('tab');
     if (tabParam && ['dashboard', 'mailbox', 'analyze', 'investigations', 'evidence', 'threat-intel', 'reports', 'settings'].includes(tabParam)) {

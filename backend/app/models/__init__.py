@@ -5,6 +5,7 @@ from .audit import AuditLogModel
 from .report import ReportModel
 from .gmail import GmailAccountModel, GmailSyncedMessageModel, GmailSyncLogModel
 from .auth import RevokedTokenModel, OAuthStateModel, SingleUseAuthCodeModel
+from .settings import UserSettingsModel
 
 __all__ = [
     "CaseModel",
@@ -17,5 +18,6 @@ __all__ = [
     "GmailSyncLogModel",
     "RevokedTokenModel",
     "OAuthStateModel",
-    "SingleUseAuthCodeModel"
+    "SingleUseAuthCodeModel",
+    "UserSettingsModel"
 ]

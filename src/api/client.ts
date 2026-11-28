@@ -1047,8 +1047,109 @@ export const apiClient = {
       console.warn('[TRACE-X] Error fetching sync history:', err);
     }
     return [];
+  },
+
+  // GET /api/settings
+  getSettings: async (): Promise<UserSettingsResponse | null> => {
+    try {
+      const res = await authFetch(`${API_BASE_URL}/api/settings`);
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch (err) {
+      console.warn('[TRACE-X] Error fetching user settings:', err);
+    }
+    return null;
+  },
+
+  // PUT /api/settings
+  updateSettings: async (payload: UpdateSettingsPayload): Promise<{
+    success: boolean;
+    message?: string;
+    settings?: UserSettings;
+    providers?: SettingsProviders;
+  }> => {
+    try {
+      const res = await authFetch(`${API_BASE_URL}/api/settings`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { success: false, message: data.detail || 'Failed to update preferences' };
+      }
+      return data;
+    } catch (err) {
+      return { success: false, message: err instanceof Error ? err.message : 'Network error updating settings' };
+    }
+  },
+
+  // POST /api/settings/password-reset
+  requestPasswordReset: async (email?: string): Promise<PasswordResetResponse> => {
+    try {
+      const res = await authFetch(`${API_BASE_URL}/api/settings/password-reset`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email })
+      });
+      if (res.ok) {
+        return await res.json();
+      }
+      const data = await res.json().catch(() => ({}));
+      return {
+        status: 'NOT_CONFIGURED',
+        message: data.detail || 'Password reset request failed',
+        email: email || ''
+      };
+    } catch (err) {
+      return {
+        status: 'NOT_CONFIGURED',
+        message: 'Network error communicating with authentication service',
+        email: email || ''
+      };
+    }
   }
 };
+
+export interface UserSettings {
+  userId: string;
+  fullName: string;
+  email: string;
+  role: string;
+  emailAlerts: boolean;
+  criticalAlerts: boolean;
+  theme: 'light' | 'dark';
+  autoArchiveEvidence: boolean;
+  updatedAt?: string;
+}
+
+export interface SettingsProviders {
+  emailAlerts: 'CONFIGURED' | 'NOT_CONFIGURED';
+  criticalAlerts: 'CONFIGURED' | 'NOT_CONFIGURED';
+  passwordReset: 'CONFIGURED' | 'NOT_CONFIGURED';
+}
+
+export interface UserSettingsResponse {
+  settings: UserSettings;
+  providers: SettingsProviders;
+  success?: boolean;
+  message?: string;
+}
+
+export interface UpdateSettingsPayload {
+  fullName?: string;
+  emailAlerts?: boolean;
+  criticalAlerts?: boolean;
+  theme?: 'light' | 'dark';
+  autoArchiveEvidence?: boolean;
+}
+
+export interface PasswordResetResponse {
+  status: 'NOT_CONFIGURED' | 'SUCCESS';
+  message: string;
+  email: string;
+}
 
 export interface ChatActionItem {
   label: string;

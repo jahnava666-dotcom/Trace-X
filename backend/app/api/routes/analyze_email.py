@@ -11,6 +11,8 @@ from ...services.evidence_service import store_evidence_file
 from ...models.case import CaseModel
 from ...models.audit import AuditLogModel
 from ...models.threat_intel import ThreatIndicatorModel
+from ...models.settings import UserSettingsModel
+from .gmail import get_current_user_id
 
 router = APIRouter(tags=["Email Analysis"])
 
@@ -19,6 +21,7 @@ async def analyze_email_endpoint(
     file: Optional[UploadFile] = File(None),
     rawText: Optional[str] = Form(None),
     isDemo: Optional[bool] = Form(False),
+    current_user_id: str = Depends(get_current_user_id),
     db: Session = Depends(get_db)
 ):
     """
@@ -137,21 +140,38 @@ async def analyze_email_endpoint(
             geo_metadata=case_dict.get("geoMetadata", {})
         )
         db.add(db_case)
+    db.commit()
 
-    # 5. Automatically Store Raw Captured Evidence Payload in Private Vault
-    try:
-        evidence_ext = ".msg" if (filename and filename.lower().endswith(".msg")) else (".eml" if (filename and filename.lower().endswith(".eml")) else ".txt")
-        evidence_label = "Outlook MSG Artifact" if evidence_ext == ".msg" else ("RFC-822 EML File" if evidence_ext == ".eml" else "Raw RFC-822 Header Artifact")
-        store_evidence_file(
-            db=db,
-            file_bytes=file_bytes,
-            filename=filename,
-            investigation_id=case_dict["caseId"],
-            evidence_type=evidence_label,
-            description=f"Raw forensic evidence artifact captured for {case_dict['caseId']}"
-        )
-    except Exception as e:
-        print(f"[TRACE-X] Non-fatal evidence vault write warning: {e}")
+    # 5. Automatically Store Raw Captured Evidence Payload in Private Vault (controlled by user settings)
+    user_settings = db.query(UserSettingsModel).filter(UserSettingsModel.user_id == current_user_id).first()
+    auto_archive = user_settings.auto_archive_evidence if user_settings is not None else True
+
+    case_dict["autoArchived"] = False
+    case_dict["evidenceId"] = None
+
+    if auto_archive:
+        try:
+            evidence_ext = ".msg" if (filename and filename.lower().endswith(".msg")) else (".eml" if (filename and filename.lower().endswith(".eml")) else ".txt")
+            evidence_label = "Outlook MSG Artifact" if evidence_ext == ".msg" else ("RFC-822 EML File" if evidence_ext == ".eml" else "Raw RFC-822 Header Artifact")
+            ev_record, _ = store_evidence_file(
+                db=db,
+                file_bytes=file_bytes,
+                filename=filename,
+                investigation_id=case_dict["caseId"],
+                user_id=current_user_id,
+                evidence_type=evidence_label,
+                description=f"Raw forensic evidence artifact captured for {case_dict['caseId']}"
+            )
+            case_dict["autoArchived"] = True
+            case_dict["evidenceId"] = ev_record.id
+            case_dict["evidenceArchiveStatus"] = f"Archived in TRACE-X Evidence Vault (ID: {ev_record.id})"
+        except Exception as e:
+            print(f"[TRACE-X] Non-fatal evidence vault write warning: {e}")
+            case_dict["evidenceArchiveStatus"] = f"Archive skipped: {str(e)}"
+    else:
+        case_dict["autoArchived"] = False
+        case_dict["evidenceId"] = None
+        case_dict["evidenceArchiveStatus"] = "Automatic evidence archiving disabled in forensic engine settings. Artifact preserved in case record; manual deposit available."
 
     # 6. Automatically generate initial audit-compliant Forensic Report
     try:
