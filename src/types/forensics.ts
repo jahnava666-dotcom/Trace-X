@@ -397,8 +397,59 @@ export interface GeneratedReport {
   riskScore: number;
   createdAt: string;
   author: string;
-  format: 'PDF' | 'JSON' | 'STIX 2.1';
+  format: 'PDF' | 'JSON' | 'STIX 2.1' | 'CSV' | 'TXT';
   summary: string;
+}
+
+export interface ValidatedIocItem {
+  value: string;
+  type: string;
+  stixType: string;
+  classification: 'Confirmed malicious' | 'Suspicious' | 'Informational' | 'Benign infrastructure';
+  severity: 'Critical' | 'High' | 'Medium' | 'Low' | 'Informational';
+  confidence: number;
+  source: string;
+  firstObserved: string;
+  associatedTarget: string;
+  reason: string;
+  isRoutable?: boolean;
+  asn?: string;
+  location?: string;
+}
+
+export interface ValidatedIocPackage {
+  header: {
+    title: string;
+    caseId: string;
+    generatedAt: string;
+    classification: string;
+    confidenceLevel: string;
+    verdict: string;
+    riskScore: number;
+  };
+  summary: {
+    totalValidatedIocs: number;
+    maliciousIpCount: number;
+    suspiciousDomainCount: number;
+    maliciousUrlCount: number;
+    fileHashCount: number;
+    highConfidenceIndicators: number;
+    overallSeverity: string;
+  };
+  indicators: {
+    ips: ValidatedIocItem[];
+    domains: ValidatedIocItem[];
+    urls: ValidatedIocItem[];
+    hashes: ValidatedIocItem[];
+    all: ValidatedIocItem[];
+  };
+  threatContext: {
+    associatedCampaigns: string;
+    hostingAndAsn: string[];
+    relatedIndicatorsCount: number;
+    detectionEvidence: string[];
+    analystNotes: string;
+  };
 }
 
 export type GmailFolderType = 'spam' | 'genuine' | 'review';

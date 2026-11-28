@@ -10,7 +10,8 @@ import {
   GmailSyncedMessage,
   GmailStatusResponse,
   GmailConnectResponse,
-  GmailSyncLog
+  GmailSyncLog,
+  ValidatedIocPackage
 } from '../types/forensics';
 import { EvidenceItem, VerificationResult } from '../services/evidenceService';
 
@@ -464,6 +465,56 @@ export const apiClient = {
       return true;
     } catch (err) {
       console.warn('[TRACE-X] Error downloading report:', err);
+      return false;
+    }
+  },
+
+  // GET /api/cases/:caseId/iocs/validated
+  getValidatedIocs: async (caseId: string): Promise<ValidatedIocPackage | null> => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/cases/${encodeURIComponent(caseId)}/iocs/validated`);
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch (err) {
+      console.warn(`[TRACE-X] Error fetching validated IOCs for ${caseId}:`, err);
+    }
+    return null;
+  },
+
+  // GET /api/cases/:caseId/iocs/export?format=stix|json|csv|txt
+  downloadIocExport: async (
+    caseId: string,
+    format: 'stix' | 'json' | 'csv' | 'txt',
+    customFilename?: string
+  ): Promise<boolean> => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/cases/${encodeURIComponent(caseId)}/iocs/export?format=${format}`);
+      if (!res.ok) {
+        throw new Error(`IOC export failed with status ${res.status}`);
+      }
+      const blob = await res.blob();
+      const contentDisposition = res.headers.get('Content-Disposition');
+      let targetFilename = customFilename;
+      if (!targetFilename && contentDisposition) {
+        const match = contentDisposition.match(/filename="?([^";]+)"?/);
+        if (match && match[1]) targetFilename = match[1];
+      }
+      if (!targetFilename) {
+        const ext = format === 'stix' || format === 'json' ? 'json' : format;
+        targetFilename = `${caseId}_Threat_Intel_${format.toUpperCase()}.${ext}`;
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = targetFilename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      return true;
+    } catch (err) {
+      console.warn('[TRACE-X] Error downloading IOC export:', err);
       return false;
     }
   },

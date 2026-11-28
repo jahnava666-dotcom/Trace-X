@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { EmailInvestigationCase } from '../../types/forensics';
 import { InvestigationHeader } from './InvestigationHeader';
 import { EmailInfoCard } from './EmailInfoCard';
@@ -11,6 +11,7 @@ import { IocSection } from './IocSection';
 import { AiAssistantPanel } from './AiAssistantPanel';
 import { RecommendedActions } from './RecommendedActions';
 import { ForensicReportModal } from './ForensicReportModal';
+import { IocExportModal } from './IocExportModal';
 import { FileText, ShieldAlert, Download, Share2, Printer } from 'lucide-react';
 
 interface InvestigationResultsViewProps {
@@ -23,16 +24,25 @@ export const InvestigationResultsView: React.FC<InvestigationResultsViewProps> =
   onBackToDashboard
 }) => {
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
-  const [reportModalMode, setReportModalMode] = useState<'full' | 'iocs'>('full');
+  const [isIocModalOpen, setIsIocModalOpen] = useState(false);
+
+  // Allow deep linking directly into either modal via URL query param (?modal=ioc | ?modal=dossier)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const modalParam = params.get('modal');
+    if (modalParam === 'ioc' || modalParam === 'iocs') {
+      setIsIocModalOpen(true);
+    } else if (modalParam === 'dossier' || modalParam === 'report') {
+      setIsReportModalOpen(true);
+    }
+  }, []);
 
   const handleOpenFullReport = () => {
-    setReportModalMode('full');
     setIsReportModalOpen(true);
   };
 
   const handleOpenIocExport = () => {
-    setReportModalMode('iocs');
-    setIsReportModalOpen(true);
+    setIsIocModalOpen(true);
   };
 
   return (
@@ -42,6 +52,7 @@ export const InvestigationResultsView: React.FC<InvestigationResultsViewProps> =
         caseData={caseData}
         onBackToDashboard={onBackToDashboard}
         onOpenReportModal={handleOpenFullReport}
+        onOpenIocModal={handleOpenIocExport}
       />
 
       {/* 2. Email Information Card */}
@@ -113,12 +124,18 @@ export const InvestigationResultsView: React.FC<InvestigationResultsViewProps> =
         </div>
       </div>
 
-      {/* Report Modal */}
+      {/* 11. Forensic Investigation Dossier Modal */}
       <ForensicReportModal
         isOpen={isReportModalOpen}
         onClose={() => setIsReportModalOpen(false)}
         caseData={caseData}
-        mode={reportModalMode}
+      />
+
+      {/* 12. Dedicated IOC Threat Intelligence Export Modal */}
+      <IocExportModal
+        isOpen={isIocModalOpen}
+        onClose={() => setIsIocModalOpen(false)}
+        caseData={caseData}
       />
     </div>
   );

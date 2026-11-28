@@ -21,6 +21,7 @@ from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from ..models.report import ReportModel
 from ..models.audit import AuditLogModel
 from ..core.security import FORENSIC_INTEGRITY_DISCLAIMER
+from .ioc_service import validate_and_classify_iocs, generate_stix21_bundle, generate_ioc_csv, generate_ioc_txt
 
 
 def generate_case_pdf(
@@ -247,34 +248,79 @@ def generate_case_pdf(
     elements.append(infra_table)
     elements.append(Spacer(1, 8))
 
-    # 5. Indicators of Compromise (IOCs)
+    # 4b. Chronological Delivery Server Route
+    hops = case_data.get("infrastructureHops") or []
+    if hops:
+        elements.append(Paragraph("4. CHRONOLOGICAL EMAIL TRANSMISSION & HOP ROUTE", section_title_style))
+        hop_rows = [
+            [
+                Paragraph("Hop #", body_bold),
+                Paragraph("Server / Hostname", body_bold),
+                Paragraph("IP Address", body_bold),
+                Paragraph("Role & Classification", body_bold),
+                Paragraph("Protocol / Latency", body_bold)
+            ]
+        ]
+        for h in hops[:6]:
+            role_text = f"<b>{h.get('role_category', 'relay')}</b><br/>{h.get('trust_classification', 'Intermediate Relay')}"
+            hop_rows.append([
+                Paragraph(f"[{h.get('hop_number', len(hop_rows))}]", body_bold),
+                Paragraph(str(h.get('server_name') or h.get('hostname') or 'Internal Relay')[:35], body_style),
+                Paragraph(str(h.get('ip', 'N/A')), body_style),
+                Paragraph(role_text, body_style),
+                Paragraph(f"{h.get('protocol', 'SMTP')} ({h.get('latency', '+0ms')})", body_style)
+            ])
+        hop_table = Table(hop_rows, colWidths=[40, 140, 120, 140, 100])
+        hop_table.setStyle(TableStyle([
+            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#F1F5F9')),
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#E2E8F0')),
+            ('PADDING', (0, 0), (-1, -1), 3.5),
+            ('VALIGN', (0, 0), (-1, -1), 'TOP')
+        ]))
+        elements.append(hop_table)
+        elements.append(Paragraph("<i>Note: Delivery hops visualize transmission sequence between MTAs, not physical network cables.</i>", disclaimer_style))
+        elements.append(Spacer(1, 6))
+
+    # 5. Indicators of Compromise (IOCs) - Curated & Validated
     elements.append(Paragraph("5. OBSERVED INDICATORS OF COMPROMISE (IOCS)", section_title_style))
-    iocs = case_data.get("iocs", {})
-    domains = iocs.get("domains", [])
-    ips = iocs.get("ips", [])
-    urls = iocs.get("urls", [])
-    attachments = iocs.get("attachments", [])
+    validated_ioc_pkg = validate_and_classify_iocs(case_data)
+    all_indicators = validated_ioc_pkg.get("indicators", {}).get("all", [])
 
     ioc_rows = [
-        [Paragraph("IOC Type", body_bold), Paragraph("Observed Artifact Value", body_bold)]
+        [
+            Paragraph("Type", body_bold),
+            Paragraph("Observed Indicator", body_bold),
+            Paragraph("Threat Classification", body_bold),
+            Paragraph("Severity & Confidence", body_bold),
+            Paragraph("Forensic Reason", body_bold)
+        ]
     ]
-    if domains:
-        ioc_rows.append([Paragraph("Domains", body_style), Paragraph(", ".join(domains[:5]), body_style)])
-    if ips:
-        ioc_rows.append([Paragraph("IP Addresses", body_style), Paragraph(", ".join(ips[:5]), body_style)])
-    if urls:
-        ioc_rows.append([Paragraph("URLs", body_style), Paragraph("<br/>".join([u[:80] for u in urls[:3]]), body_style)])
-    if attachments:
-        att_str = "<br/>".join([f"{a.get('filename')} (SHA-256: {a.get('sha256', 'N/A')[:24]}...)" for a in attachments[:3]])
-        ioc_rows.append([Paragraph("Attachments", body_style), Paragraph(att_str, body_style)])
-    if len(ioc_rows) == 1:
-        ioc_rows.append([Paragraph("Artifacts", body_style), Paragraph("No high-risk external indicators extracted.", body_style)])
 
-    ioc_table = Table(ioc_rows, colWidths=[120, 420])
+    for ind in all_indicators[:8]:
+        cl = ind.get("classification", "Informational")
+        cl_color = '#DC2626' if cl == 'Confirmed malicious' else '#D97706' if cl == 'Suspicious' else '#2563EB' if cl == 'Benign infrastructure' else '#64748B'
+        ioc_rows.append([
+            Paragraph(str(ind.get("type", "Unknown")), body_style),
+            Paragraph(f"<b>{ind.get('value')}</b>", body_style),
+            Paragraph(f"<font color='{cl_color}'><b>{cl}</b></font>", body_style),
+            Paragraph(f"{ind.get('severity', 'Low')} ({ind.get('confidence', 0)}%)", body_style),
+            Paragraph(str(ind.get("reason", "N/A"))[:75], body_style)
+        ])
+
+    if len(ioc_rows) == 1:
+        ioc_rows.append([
+            Paragraph("Artifacts", body_style),
+            Paragraph("No external indicators extracted.", body_style),
+            Paragraph("N/A", body_style),
+            Paragraph("N/A", body_style),
+            Paragraph("No threat indicators identified.", body_style)
+        ])
+
+    ioc_table = Table(ioc_rows, colWidths=[65, 140, 110, 85, 140])
     ioc_table.setStyle(TableStyle([
         ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#F1F5F9')),
         ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#E2E8F0')),
-        ('PADDING', (0, 0), (-1, -1), 4),
+        ('PADDING', (0, 0), (-1, -1), 3.5),
         ('VALIGN', (0, 0), (-1, -1), 'TOP')
     ]))
     elements.append(ioc_table)
@@ -329,46 +375,20 @@ def generate_case_report(
     # Build Content based on format
     if report_format in ("STIX", "STIX 2.1"):
         report_format = "STIX 2.1"
-        # Cyber Threat Intelligence STIX 2.1 Bundle
-        iocs = case_data.get("iocs", {})
-        indicators = []
-        for d in iocs.get("domains", []):
-            indicators.append({
-                "type": "indicator",
-                "spec_version": "2.1",
-                "id": f"indicator--{abs(hash(d))}",
-                "name": f"Malicious Domain: {d}",
-                "pattern": f"[domain-name:value = '{d}']",
-                "pattern_type": "stix"
-            })
-        for ip in iocs.get("ips", []):
-            indicators.append({
-                "type": "indicator",
-                "spec_version": "2.1",
-                "id": f"indicator--{abs(hash(ip))}",
-                "name": f"Observed Infrastructure IP: {ip}",
-                "pattern": f"[ipv4-addr:value = '{ip}']",
-                "pattern_type": "stix"
-            })
-
-        stix_bundle = {
-            "type": "bundle",
-            "id": f"bundle--{report_id.lower()}",
-            "objects": [
-                {
-                    "type": "report",
-                    "spec_version": "2.1",
-                    "id": f"report--{report_id.lower()}",
-                    "name": title,
-                    "description": case_data.get("summary", ""),
-                    "published": datetime.utcnow().isoformat() + "Z",
-                    "report_types": ["threat-report", "forensic-dossier"]
-                },
-                *indicators
-            ]
-        }
+        ioc_pkg = validate_and_classify_iocs(case_data)
+        stix_bundle = generate_stix21_bundle(ioc_pkg)
         content = json.dumps(stix_bundle, indent=2)
-        summary = f"STIX 2.1 CTI bundle containing {len(indicators)} indicators extracted from {case_id}."
+        summary = f"STIX 2.1 CTI bundle containing {len(stix_bundle.get('objects', []))} objects extracted from {case_id}."
+
+    elif report_format == "CSV":
+        ioc_pkg = validate_and_classify_iocs(case_data)
+        content = generate_ioc_csv(ioc_pkg)
+        summary = f"RFC-4180 CSV Indicators of Compromise package for {case_id}."
+
+    elif report_format == "TXT":
+        ioc_pkg = validate_and_classify_iocs(case_data)
+        content = generate_ioc_txt(ioc_pkg)
+        summary = f"Plain text threat intelligence export for {case_id}."
 
     elif report_format == "JSON":
         content = json.dumps(case_data, indent=2)

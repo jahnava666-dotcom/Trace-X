@@ -7,12 +7,14 @@ interface InvestigationHeaderProps {
   caseData: EmailInvestigationCase;
   onBackToDashboard: () => void;
   onOpenReportModal: () => void;
+  onOpenIocModal?: () => void;
 }
 
 export const InvestigationHeader: React.FC<InvestigationHeaderProps> = ({
   caseData,
   onBackToDashboard,
-  onOpenReportModal
+  onOpenReportModal,
+  onOpenIocModal
 }) => {
   const { caseId, verdict, riskScore, date, assignedAnalyst } = caseData;
 
@@ -43,18 +45,28 @@ export const InvestigationHeader: React.FC<InvestigationHeaderProps> = ({
           <span>Back to Dashboard</span>
         </button>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-all shadow-sm"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-all shadow-sm cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
             <span>Print Dossier</span>
           </button>
 
+          {onOpenIocModal && (
+            <button
+              onClick={onOpenIocModal}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 transition-all shadow-sm cursor-pointer"
+            >
+              <ShieldAlert className="w-3.5 h-3.5 text-blue-600" />
+              <span>Export IOCs</span>
+            </button>
+          )}
+
           <button
             onClick={onOpenReportModal}
-            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-blue-600 text-xs font-semibold text-white hover:bg-blue-700 transition-all shadow-sm shadow-blue-500/20"
+            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-blue-600 text-xs font-bold text-white hover:bg-blue-700 transition-all shadow-sm shadow-blue-500/20 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             <span>Generate Forensic Report</span>
