@@ -12,8 +12,11 @@ from ...services.evidence_service import (
     export_evidence_artifact,
     get_evidence_manifest,
     validate_custody_chain,
+    verify_audit_checkpoint,
     record_custody_audit_event,
-    check_case_authorization
+    check_case_authorization,
+    get_audit_provenance_sets,
+    classify_audit_log
 )
 from ...models.evidence import EvidenceModel
 from ...models.audit import AuditLogModel
@@ -263,9 +266,24 @@ def download_evidence_manifest(
 ):
     """
     Retrieve forensic metadata manifest for the specified evidence ID.
+    Audits the manifest export in the append-only custody ledger.
     """
     try:
         manifest = get_evidence_manifest(db=db, evidence_id=evidence_id, user_id=current_user_id)
+        # Record custody event for manifest generation
+        record_custody_audit_event(
+            db=db,
+            action="EVIDENCE_EXPORTED",
+            resource_type="EVIDENCE",
+            resource_id=evidence_id,
+            metadata={
+                "investigationId": manifest.get("investigationId"),
+                "exportType": "FORENSIC_MANIFEST_JSON",
+                "registeredSha256": manifest.get("registeredSha256"),
+                "exportedToUser": current_user_id
+            },
+            user_id=current_user_id
+        )
         return JSONResponse(content=manifest)
     except HTTPException:
         raise
@@ -274,16 +292,21 @@ def download_evidence_manifest(
 
 @router.get("/audit-logs")
 def get_audit_trail(
-    limit: int = Query(50, ge=1, le=500),
+    limit: int = Query(100, ge=1, le=1500),
     offset: int = Query(0, ge=0),
     action: Optional[str] = Query(None, description="Filter by event action"),
-    resource_id: Optional[str] = Query(None, description="Filter by resource ID"),
+    resource_id: Optional[str] = Query(None, description="Filter by resource ID (Evidence ID or Case ID)"),
+    view: str = Query("active", description="Audit view: 'active' (default), 'quarantine', 'archive'"),
     sort: str = Query("desc", pattern="^(asc|desc)$"),
     current_user_id: str = Depends(get_current_user_id),
     db: Session = Depends(get_db)
 ):
     """
-    Retrieve immutable forensic audit trail logs with filtering, authorization, and pagination.
+    Retrieve immutable forensic audit trail logs with provenance classification,
+    three clearly separated operational views, and direct two-way evidence linkage:
+    - VIEW A ('active'): Genuine active evidence lifecycle events (default)
+    - VIEW B ('quarantine'): Events belonging to quarantined unknown records
+    - VIEW C ('archive'): Complete immutable audit archive with classified provenance badges
     """
     if current_user_id.startswith("unauthorized"):
         raise HTTPException(
@@ -291,25 +314,101 @@ def get_audit_trail(
             detail=f"Access denied: User '{current_user_id}' is not authorized to inspect custody audit logs."
         )
 
+    genuine_ids, quarantined_ids, purged_ids = get_audit_provenance_sets(db)
+
+    # Normalize parameters whether invoked via FastAPI or direct function call
+    action_val = action if isinstance(action, str) else None
+    resource_id_val = resource_id if isinstance(resource_id, str) else None
+    view_val = (view if isinstance(view, str) else "active").lower().strip()
+    sort_val = sort if isinstance(sort, str) else "desc"
+    limit_val = limit if isinstance(limit, int) else 100
+    offset_val = offset if isinstance(offset, int) else 0
+
     query = db.query(AuditLogModel)
 
-    if action and action != "All":
-        query = query.filter(AuditLogModel.action == action)
+    if action_val and action_val != "All":
+        query = query.filter(AuditLogModel.action == action_val)
 
-    if resource_id and resource_id.strip():
-        term = f"%{resource_id.strip()}%"
+    if resource_id_val and resource_id_val.strip():
+        term = f"%{resource_id_val.strip()}%"
         query = query.filter(
             (AuditLogModel.resource_id.ilike(term)) |
             (AuditLogModel.event_id.ilike(term))
         )
+    else:
+        # Apply view-based separation
+        if view_val == "active":
+            # View A: Active Genuine Evidence History (default)
+            # Filter events tied to active genuine evidence records
+            query = query.filter(AuditLogModel.resource_id.in_(genuine_ids))
+        elif view_val == "quarantine":
+            # View B: Quarantine History
+            query = query.filter(
+                (AuditLogModel.resource_id.in_(quarantined_ids)) |
+                (AuditLogModel.action == "EVIDENCE_QUARANTINED")
+            )
+        # view_val in ('archive', 'all'): View C: Complete Audit Archive (all records returned)
 
-    if sort == "asc":
+    if sort_val == "asc":
         query = query.order_by(AuditLogModel.sequence_number.asc())
     else:
         query = query.order_by(AuditLogModel.sequence_number.desc())
 
-    logs = query.offset(offset).limit(limit).all()
-    return [l.to_dict() for l in logs]
+    logs = query.offset(offset_val).limit(limit_val).all()
+
+    result = []
+    for l in logs:
+        d = l.to_dict()
+        classification = classify_audit_log(l, genuine_ids, quarantined_ids, purged_ids)
+        d.update(classification)
+        result.append(d)
+
+    return result
+
+@router.get("/audit-logs/stats")
+def get_audit_trail_stats(
+    current_user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db)
+):
+    """
+    Get summary statistics and counts for the custody audit trail across all views:
+    Active genuine evidence events, quarantine events, administrative cleanup, historical demo, and complete ledger.
+    """
+    if current_user_id.startswith("unauthorized"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Access denied: User '{current_user_id}' is not authorized."
+        )
+
+    genuine_ids, quarantined_ids, purged_ids = get_audit_provenance_sets(db)
+
+    total_events = db.query(AuditLogModel).count()
+    active_genuine_count = db.query(AuditLogModel).filter(AuditLogModel.resource_id.in_(genuine_ids)).count()
+    quarantine_count = db.query(AuditLogModel).filter(
+        (AuditLogModel.resource_id.in_(quarantined_ids)) |
+        (AuditLogModel.action == "EVIDENCE_QUARANTINED")
+    ).count()
+    cleanup_count = db.query(AuditLogModel).filter(AuditLogModel.action == "EVIDENCE_PURGED").count()
+    historical_demo_count = db.query(AuditLogModel).filter(
+        (AuditLogModel.resource_id.in_(purged_ids)) |
+        (AuditLogModel.resource_id == "CASE-1024") |
+        (AuditLogModel.action.in_(["DELETION_TEST_1", "DELETION_TEST_2", "TEST_ACTION_TIMESTAMP", "CONCURRENT_CUSTODY_APPEND"]))
+    ).count()
+
+    chain_res = validate_custody_chain(db)
+    chk_res = verify_audit_checkpoint(db)
+
+    return {
+        "activeGenuineEventsCount": active_genuine_count,
+        "quarantineEventsCount": quarantine_count,
+        "administrativeCleanupCount": cleanup_count,
+        "historicalDemoEventsCount": historical_demo_count,
+        "completeLedgerCount": total_events,
+        "chainValid": bool(chain_res.get("chainValid")),
+        "checkpointValid": bool(chk_res.get("checkpointValid")),
+        "headSequence": total_events,
+        "headHash": chain_res.get("latestHash")
+    }
 
 @router.get("/audit-logs/validate-chain")
 def validate_audit_trail_chain(

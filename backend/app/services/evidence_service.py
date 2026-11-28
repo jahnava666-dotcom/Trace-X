@@ -8,7 +8,7 @@ import threading
 import time
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from typing import Optional, Dict, Any, Tuple, List
+from typing import Optional, Dict, Any, Tuple, List, Set
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import OperationalError, IntegrityError
@@ -1033,3 +1033,100 @@ def get_evidence_manifest(
         "legalDisclaimer": LEGAL_STANDARDS_DISCLOSURE,
         "manifestGeneratedAt": normalize_utc_timestamp(None)
     }
+
+
+def get_audit_provenance_sets(db: Session) -> Tuple[Set[str], Set[str], Set[str]]:
+    """
+    Returns sets of IDs for deterministic provenance categorization:
+    1. genuine_evidence_ids (active genuine records in the vault)
+    2. quarantined_evidence_ids (the 4 quarantined unknown records)
+    3. purged_evidence_ids (the 242 purged test/demo records from cleanup)
+    """
+    genuine_ids = {
+        r[0] for r in db.query(EvidenceModel.id).filter(
+            (EvidenceModel.integrity_status != "quarantined") | (EvidenceModel.integrity_status.is_(None))
+        ).all()
+    }
+    quarantined_ids = {
+        r[0] for r in db.query(EvidenceModel.id).filter(
+            EvidenceModel.integrity_status == "quarantined"
+        ).all()
+    }
+    purged_ids = {
+        r[0] for r in db.query(AuditLogModel.resource_id).filter(
+            AuditLogModel.action == "EVIDENCE_PURGED"
+        ).all() if r[0]
+    }
+    return genuine_ids, quarantined_ids, purged_ids
+
+
+def classify_audit_log(
+    log: AuditLogModel,
+    genuine_ids: Set[str],
+    quarantined_ids: Set[str],
+    purged_ids: Set[str]
+) -> Dict[str, Any]:
+    """
+    Deterministically classify an audit log event into its provenance category:
+    - 'active_genuine': events belonging to genuine active investigation evidence
+    - 'quarantine': events belonging to quarantined unknown records
+    - 'cleanup': administrative cleanup operations (EVIDENCE_PURGED)
+    - 'historical_demo': historical test/demo events belonging to purged items or test suites
+    - 'system_operation': system/case operations
+    """
+    rid = log.resource_id or ""
+    act = log.action or ""
+    meta = log.metadata_json or {}
+    target_id = rid if rid.startswith("ev-") else (meta.get("evidenceId") or meta.get("evidence_id") or "")
+    case_id = meta.get("investigationId") or meta.get("case_id") or (rid if rid.startswith("CASE-") else "")
+
+    if target_id in genuine_ids:
+        return {
+            "category": "active_genuine",
+            "categoryLabel": "GENUINE EVIDENCE LIFECYCLE",
+            "isGenuine": True,
+            "isQuarantined": False,
+            "isDemo": False,
+            "evidenceId": target_id,
+            "caseId": case_id
+        }
+    elif act == "EVIDENCE_QUARANTINED" or target_id in quarantined_ids:
+        return {
+            "category": "quarantine",
+            "categoryLabel": "QUARANTINE (UNKNOWN PROVENANCE)",
+            "isGenuine": False,
+            "isQuarantined": True,
+            "isDemo": False,
+            "evidenceId": target_id,
+            "caseId": case_id
+        }
+    elif act == "EVIDENCE_PURGED":
+        return {
+            "category": "cleanup",
+            "categoryLabel": "ADMINISTRATIVE CLEANUP (PURGED)",
+            "isGenuine": False,
+            "isQuarantined": False,
+            "isDemo": True,
+            "evidenceId": target_id,
+            "caseId": case_id
+        }
+    elif target_id in purged_ids or case_id == "CASE-1024" or act.startswith("TEST_") or act.startswith("DELETION_") or act == "CONCURRENT_CUSTODY_APPEND":
+        return {
+            "category": "historical_demo",
+            "categoryLabel": "HISTORICAL TEST / DEMO EVENT",
+            "isGenuine": False,
+            "isQuarantined": False,
+            "isDemo": True,
+            "evidenceId": target_id if target_id else None,
+            "caseId": case_id
+        }
+    else:
+        return {
+            "category": "system_operation",
+            "categoryLabel": "SYSTEM / CASE OPERATION",
+            "isGenuine": False,
+            "isQuarantined": False,
+            "isDemo": False,
+            "evidenceId": target_id if target_id else None,
+            "caseId": case_id
+        }
