@@ -30,23 +30,12 @@ async def analyze_email_endpoint(
     Parses RFC-822 headers, analyzes SPF/DKIM/DMARC authentication, performs URL/domain extraction,
     correlates BGP transit hops, computes genuine SHA-256 evidence digests, and persists the investigation.
     """
-    # 1. Check for demo mode request
-    if isDemo and not file and not rawText:
-        demo_case = db.query(CaseModel).filter(CaseModel.case_id == "CASE-1024").first()
-        if demo_case:
-            case_dict = demo_case.to_dict()
-            case_dict["isSimulatedDemo"] = True
-            return case_dict
-        else:
-            # If demo case not in DB, seed it via init_db logic so it's guaranteed present
-            from ...db.init_db import CASE_1024_SEED
-            demo_obj = CaseModel(**CASE_1024_SEED)
-            demo_obj.is_simulated_demo = True
-            db.add(demo_obj)
-            db.commit()
-            case_dict = demo_obj.to_dict()
-            case_dict["isSimulatedDemo"] = True
-            return case_dict
+    # 1. Require real forensic payload (Zero synthetic demo fallback)
+    if not file and not rawText:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Provide either an email file (.eml, .msg, .txt) or pasted raw RFC-822 header text. Synthetic demo cases are disabled in production."
+        )
 
     # 2. Extract content
     file_bytes: bytes = b""

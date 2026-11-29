@@ -346,35 +346,6 @@ export const DropZone: React.FC<DropZoneProps> = ({
           </div>
         )}
 
-        {/* OR Divider */}
-        <div className="relative my-8 text-center">
-          <div className="absolute inset-0 flex items-center">
-            <div className="w-full border-t border-slate-200" />
-          </div>
-          <span className="relative bg-white px-4 text-xs font-bold uppercase tracking-widest text-slate-400">
-            OR
-          </span>
-        </div>
-
-        {/* Demo Button */}
-        <div className="text-center">
-          <button
-            type="button"
-            disabled={isSubmitting}
-            onClick={handleDemoClick}
-            className="group w-full sm:w-auto inline-flex items-center justify-center gap-2.5 rounded-xl border border-blue-200 bg-blue-50/70 px-7 py-3 text-sm font-bold text-blue-700 shadow-sm hover:bg-blue-100 hover:border-blue-300 disabled:opacity-50 transition-all cursor-pointer"
-          >
-            {isSubmitting ? (
-              <Loader2 className="w-4 h-4 text-blue-600 animate-spin" />
-            ) : (
-              <Sparkles className="w-4 h-4 text-blue-600 group-hover:scale-110 transition-transform" />
-            )}
-            <span>Use Demo Email</span>
-          </button>
-          <p className="text-xs text-slate-500 mt-2">
-            Loads a realistic credential phishing & malicious ZIP investigation (CASE-1024) instantly.
-          </p>
-        </div>
       </div>
 
       {/* Forensic Authorization Warning */}

@@ -43,9 +43,11 @@ def main():
     DISPOSABLE_VAULT_DIR.mkdir(parents=True, exist_ok=True)
     (DISPOSABLE_VAULT_DIR / ".staging").mkdir(parents=True, exist_ok=True)
 
-    prod_case_dir = PROD_VAULT_DIR / "CASE-1024"
-    if prod_case_dir.exists():
-        shutil.copytree(str(prod_case_dir), str(DISPOSABLE_VAULT_DIR / "CASE-1024"))
+    for item in PROD_VAULT_DIR.iterdir():
+        if item.is_dir() and not item.name.startswith("."):
+            dest_item = DISPOSABLE_VAULT_DIR / item.name
+            if not dest_item.exists():
+                shutil.copytree(str(item), str(dest_item))
     if (PROD_VAULT_DIR / "custody_checkpoint.json").exists():
         shutil.copy2(str(PROD_VAULT_DIR / "custody_checkpoint.json"), str(DISPOSABLE_CHECKPOINT_FILE))
 
@@ -73,9 +75,13 @@ def main():
     TestSession = sessionmaker(bind=test_engine)
     db = TestSession()
 
+    from app.models.case import CaseModel
+    active_c = db.query(CaseModel).first()
+    target_case_id = active_c.case_id if active_c else "CASE-TEST"
+
     try:
         # TEST 1: Evidence Deposit with Valid EML
-        print("\n[TEST 1] Depositing authentic EML evidence file into CASE-1024...")
+        print(f"\n[TEST 1] Depositing authentic EML evidence file into {target_case_id}...")
         sample_eml = (
             "From: alice@external-mta.com\n"
             "To: bob@company.org\n"
@@ -91,7 +97,7 @@ def main():
             db=db,
             file_bytes=sample_eml,
             filename="forensic_sample.eml",
-            investigation_id="CASE-1024",
+            investigation_id=target_case_id,
             evidence_type="RFC-822 EML File",
             description="Automated functional test artifact"
         )
@@ -130,7 +136,7 @@ def main():
             db=db,
             file_bytes=tamper_eml,
             filename="tamper_test.eml",
-            investigation_id="CASE-1024",
+            investigation_id=target_case_id,
             evidence_type="RFC-822 EML File",
             description="Tamper test fixture"
         )
@@ -181,7 +187,7 @@ def main():
             db=db,
             file_bytes=pdf_bytes,
             filename="report.pdf",
-            investigation_id="CASE-1024",
+            investigation_id=target_case_id,
             evidence_type="PDF Document",
             description="Forensic investigation report"
         )
@@ -193,7 +199,7 @@ def main():
             db=db,
             file_bytes=png_bytes,
             filename="screenshot.png",
-            investigation_id="CASE-1024",
+            investigation_id=target_case_id,
             evidence_type="Screenshot Image",
             description="Phishing portal screenshot"
         )

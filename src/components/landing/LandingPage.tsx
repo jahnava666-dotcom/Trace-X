@@ -71,14 +71,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGetStarted, onViewDe
 
           <div className="flex items-center gap-3">
             <button
-              onClick={onViewDemo}
-              className="text-xs sm:text-sm font-semibold text-slate-600 hover:text-slate-900 px-3 py-2 transition-colors"
+              onClick={onGetStarted}
+              className="text-xs sm:text-sm font-semibold text-slate-600 hover:text-slate-900 px-3 py-2 transition-colors cursor-pointer"
             >
-              Demo Case (CASE-1024)
+              Security Operations
             </button>
             <button
               onClick={onGetStarted}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs sm:text-sm font-semibold text-white shadow-sm shadow-blue-600/30 hover:bg-blue-700 transition-all"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs sm:text-sm font-semibold text-white shadow-sm shadow-blue-600/30 hover:bg-blue-700 transition-all cursor-pointer"
             >
               Get Started <ArrowRight className="h-4 w-4" />
             </button>
@@ -117,11 +117,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGetStarted, onViewDe
               <ArrowRight className="h-4 w-4" />
             </button>
             <button
-              onClick={onViewDemo}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-6 py-3.5 text-sm font-semibold text-slate-700 shadow-sm hover:bg-slate-50 hover:border-slate-300 transition-all"
+              onClick={onGetStarted}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-6 py-3.5 text-sm font-semibold text-slate-700 shadow-sm hover:bg-slate-50 hover:border-slate-300 transition-all cursor-pointer"
             >
               <Play className="h-4 w-4 text-blue-600 fill-blue-600" />
-              <span>View Demo</span>
+              <span>Live Operations</span>
             </button>
           </div>
         </div>
@@ -206,10 +206,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGetStarted, onViewDe
               className="cursor-pointer rounded-2xl border border-dashed border-blue-300 bg-blue-50/50 p-6 flex flex-col justify-between hover:bg-blue-50 transition-colors group"
             >
               <div>
-                <span className="text-xs font-bold uppercase tracking-wider text-blue-600">Interactive Demo</span>
-                <h3 className="text-base font-bold text-slate-900 mt-1">Ready to test a suspicious email?</h3>
+                <span className="text-xs font-bold uppercase tracking-wider text-blue-600">Production Engine</span>
+                <h3 className="text-base font-bold text-slate-900 mt-1">Ready to investigate an incoming email?</h3>
                 <p className="text-xs text-slate-600 mt-2">
-                  Launch the interactive forensic sandbox with sample telemetry.
+                  Launch the forensic workspace with real-time mailbox ingestion.
                 </p>
               </div>
               <div className="mt-4 flex items-center gap-1.5 text-xs font-bold text-blue-600 group-hover:translate-x-1 transition-transform">
@@ -229,7 +229,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGetStarted, onViewDe
             <span className="text-slate-600">AI-Powered Email Threat Detection, Geolocation and Forensic Intelligence Platform</span>
             <span className="hidden md:inline font-medium text-blue-600">Detect. Trace. Investigate.</span>
           </div>
-          <div>Forensic Prototype & Demonstration Platform</div>
+          <div>Enterprise Forensic Security Platform</div>
         </div>
       </footer>
     </div>

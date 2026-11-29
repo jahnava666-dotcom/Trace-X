@@ -15,7 +15,7 @@ import { IocExportModal } from './IocExportModal';
 import { FileText, ShieldAlert, Download, Share2, Printer } from 'lucide-react';
 
 interface InvestigationResultsViewProps {
-  caseData: EmailInvestigationCase;
+  caseData?: EmailInvestigationCase | null;
   onBackToDashboard: () => void;
 }
 
@@ -28,6 +28,7 @@ export const InvestigationResultsView: React.FC<InvestigationResultsViewProps> =
 
   // Allow deep linking directly into either modal via URL query param (?modal=ioc | ?modal=dossier)
   useEffect(() => {
+    if (!caseData) return;
     const params = new URLSearchParams(window.location.search);
     const modalParam = params.get('modal');
     if (modalParam === 'ioc' || modalParam === 'iocs') {
@@ -35,7 +36,25 @@ export const InvestigationResultsView: React.FC<InvestigationResultsViewProps> =
     } else if (modalParam === 'dossier' || modalParam === 'report') {
       setIsReportModalOpen(true);
     }
-  }, []);
+  }, [caseData]);
+
+  if (!caseData) {
+    return (
+      <div className="flex flex-col items-center justify-center p-12 text-center bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
+        <ShieldAlert className="w-12 h-12 text-slate-400 mb-3" />
+        <h3 className="text-lg font-bold text-slate-900 dark:text-white">No Investigation Selected</h3>
+        <p className="text-sm text-slate-500 max-w-md mt-1 mb-6">
+          Select an active case from the Investigations module or ingest a new email artifact.
+        </p>
+        <button
+          onClick={onBackToDashboard}
+          className="px-5 py-2.5 bg-blue-600 text-white text-sm font-semibold rounded-xl hover:bg-blue-700 transition cursor-pointer"
+        >
+          Return to Dashboard
+        </button>
+      </div>
+    );
+  }
 
   const handleOpenFullReport = () => {
     setIsReportModalOpen(true);

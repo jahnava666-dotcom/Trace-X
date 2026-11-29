@@ -1,16 +1,73 @@
+import sys
 import unittest
+from pathlib import Path
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
 from app.main import app
-from app.db.session import SessionLocal
+from app.db.session import get_db, Base
 from app.models.case import CaseModel
+from app.models.evidence import EvidenceModel
+from app.models.audit import AuditLogModel
+from app.db.init_db import CASE_1024_SEED, SECONDARY_CASES
 
 class TestDashboardStatsAndSearch(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.test_engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        Base.metadata.create_all(bind=cls.test_engine)
+        cls.TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=cls.test_engine)
+
+        # Seed isolated test data for search and filter verification
+        db = cls.TestingSessionLocal()
+        c1 = CaseModel(**CASE_1024_SEED)
+        db.add(c1)
+        for sc in SECONDARY_CASES:
+            db.add(CaseModel(**sc))
+        ev = EvidenceModel(
+            id="ev-test-1",
+            investigation_id="CASE-1024",
+            user_id="test-analyst",
+            evidence_type="EML RFC-822 Raw Headers",
+            description="Test evidence artifact",
+            source="test-source",
+            sha256_hash="c83f5e929b9a11223344556677889900aabbccddeeff",
+            integrity_status="verified",
+            storage_path="test_path",
+            metadata_json={}
+        )
+        db.add(ev)
+        audit = AuditLogModel(
+            action="EMAIL_ANALYZED",
+            resource_type="INVESTIGATION",
+            resource_id="CASE-1024",
+            metadata_json={"title": "Test Case"}
+        )
+        db.add(audit)
+        db.commit()
+        db.close()
+
     def setUp(self):
+        def override_get_db():
+            db = self.TestingSessionLocal()
+            try:
+                yield db
+            finally:
+                db.close()
+        app.dependency_overrides[get_db] = override_get_db
         self.client = TestClient(app)
-        self.db = SessionLocal()
+        self.db = self.TestingSessionLocal()
 
     def tearDown(self):
         self.db.close()
+        app.dependency_overrides.clear()
 
     def test_dashboard_stats_endpoint(self):
         """Test GET /api/cases/stats returns real counts matching database."""

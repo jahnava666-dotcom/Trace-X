@@ -73,7 +73,7 @@ export const EvidenceVaultView: React.FC<EvidenceVaultViewProps> = ({ caseIdFilt
   // Upload modal state
   const [isUploadOpen, setIsUploadOpen] = useState(false);
   const [uploadFile, setUploadFile] = useState<File | null>(null);
-  const [uploadCaseNumber, setUploadCaseNumber] = useState(caseIdFilter || 'CASE-1024');
+  const [uploadCaseNumber, setUploadCaseNumber] = useState(caseIdFilter || 'CASE-2611-1455');
   const [uploadType, setUploadType] = useState('RFC-822 EML File');
   const [uploadDesc, setUploadDesc] = useState('');
   const [uploading, setUploading] = useState(false);
@@ -413,7 +413,7 @@ export const EvidenceVaultView: React.FC<EvidenceVaultViewProps> = ({ caseIdFilt
             <CheckCircle2 className="w-4 h-4 text-emerald-600" />
           </div>
           <div className="text-2xl sm:text-3xl font-extrabold text-emerald-600 tracking-tight">
-            {stats?.totalVerified ?? 43}
+            {stats?.totalVerified ?? 0}
           </div>
           <div className="text-[11px] text-slate-500 mt-1 flex items-center gap-1 font-medium">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
@@ -517,7 +517,7 @@ export const EvidenceVaultView: React.FC<EvidenceVaultViewProps> = ({ caseIdFilt
               </span>
             </div>
             <p className="leading-relaxed text-amber-900">
-              These 4 evidence artifacts were identified during the forensic provenance audit as originating from exploratory test sessions rather than validated investigation cases. They have been isolated from the default evidence vault view. Their exact physical bitstreams and registered SHA-256 hashes remain 100% cryptographically preserved and can be verified or downloaded below.
+              These {stats?.totalQuarantined ?? 1} evidence artifacts were identified during the forensic provenance audit as originating from exploratory test sessions rather than validated investigation cases. They have been isolated from the default evidence vault view. Their exact physical bitstreams and registered SHA-256 hashes remain 100% cryptographically preserved and can be verified or downloaded below.
             </p>
           </div>
         </div>
@@ -971,12 +971,12 @@ export const EvidenceVaultView: React.FC<EvidenceVaultViewProps> = ({ caseIdFilt
                   required
                   value={uploadCaseNumber}
                   onChange={(e) => setUploadCaseNumber(e.target.value)}
-                  placeholder="e.g. CASE-1024 or CASE-2611-8458"
+                  placeholder="e.g. CASE-2611-1455 or CASE-2611-8458"
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-slate-900 focus:bg-white focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100 font-mono text-xs"
                 />
                 <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
                   <span className="text-[10px] text-slate-400">Quick select:</span>
-                  {['CASE-1024', 'CASE-1023', 'CASE-2610-7190', 'CASE-2611-8458'].map((c) => (
+                  {['CASE-2611-1455', 'CASE-2611-1844', 'CASE-2610-7190', 'CASE-2611-8458'].map((c) => (
                     <button
                       key={c}
                       type="button"

@@ -1,6 +1,5 @@
 import { supabase } from '../lib/supabase';
 import { EmailInvestigationCase, ThreatVerdict } from '../types/forensics';
-import { RECENT_INVESTIGATIONS, CASE_1024 } from '../data/mockData';
 import { recordAuditLog } from './auditService';
 import { fetchIocsForInvestigation, createIocRecord } from './iocService';
 import { uploadAndRecordEvidence } from './evidenceService';
@@ -28,7 +27,7 @@ export async function fetchInvestigations(): Promise<{
     const res = await fetch(`${API_BASE_URL}/api/cases`);
     if (res.ok) {
       const cases: EmailInvestigationCase[] = await res.json();
-      if (cases && cases.length > 0) {
+      if (Array.isArray(cases)) {
         return { cases, isDemoFallback: false };
       }
     }
@@ -41,8 +40,8 @@ export async function fetchInvestigations(): Promise<{
     const { data: authData } = await supabase.auth.getUser();
     if (!authData.user) {
       return {
-        cases: RECENT_INVESTIGATIONS.map((c) => ({ ...c, isSimulatedDemo: true })),
-        isDemoFallback: true
+        cases: [],
+        isDemoFallback: false
       };
     }
 
@@ -54,8 +53,8 @@ export async function fetchInvestigations(): Promise<{
 
     if (invError || !invData || invData.length === 0) {
       return {
-        cases: RECENT_INVESTIGATIONS.map((c) => ({ ...c, isSimulatedDemo: true })),
-        isDemoFallback: true
+        cases: [],
+        isDemoFallback: false
       };
     }
 
@@ -114,14 +113,18 @@ export async function fetchInvestigations(): Promise<{
         summary: inv.description || 'Forensic investigation case cataloged in TRACE-X.',
         status: inv.status,
         assignedAnalyst: 'Alex Carter (SOC Analyst)',
-        auth: CASE_1024.auth,
-        signals: CASE_1024.signals,
-        infrastructureHops: CASE_1024.infrastructureHops,
-        primaryInfrastructure: CASE_1024.primaryInfrastructure,
-        timeline: CASE_1024.timeline,
+        auth: {
+          spf: { status: 'NONE', label: 'SPF: NONE', summary: 'No SPF record verified', technicalDetails: '', recordFound: '', verificationSource: 'none' },
+          dkim: { status: 'NONE', label: 'DKIM: NONE', summary: 'No DKIM signature present', technicalDetails: '', recordFound: '', verificationSource: 'none' },
+          dmarc: { status: 'NONE', label: 'DMARC: NONE', summary: 'No DMARC policy configured', technicalDetails: '', recordFound: '', verificationSource: 'none' }
+        },
+        signals: [],
+        infrastructureHops: [],
+        primaryInfrastructure: null,
+        timeline: [],
         threatIntel: [],
         iocs: { domains: [], ips: [], urls: [], attachments: [] },
-        recommendedActions: CASE_1024.recommendedActions,
+        recommendedActions: [],
         rawHeaders: 'Subject: ' + inv.title,
         isSimulatedDemo: false
       };
@@ -129,10 +132,10 @@ export async function fetchInvestigations(): Promise<{
 
     return { cases, isDemoFallback: false };
   } catch (err) {
-    console.warn('[TRACE-X] Error in fetchInvestigations, falling back to demo:', err);
+    console.warn('[TRACE-X] Error in fetchInvestigations:', err);
     return {
-      cases: RECENT_INVESTIGATIONS.map((c) => ({ ...c, isSimulatedDemo: true })),
-      isDemoFallback: true
+      cases: [],
+      isDemoFallback: false
     };
   }
 }

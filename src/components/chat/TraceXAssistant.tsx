@@ -38,7 +38,7 @@ export interface ChatMessage {
 
 interface TraceXAssistantProps {
   currentView: string;
-  activeCase?: EmailInvestigationCase;
+  activeCase?: EmailInvestigationCase | null;
   onNavigateTab: (tab: NavigationTab | 'results') => void;
 }
 
@@ -196,7 +196,7 @@ export const TraceXAssistant: React.FC<TraceXAssistantProps> = ({
         {
           current_page: currentView,
           case_id: activeCase?.caseId,
-          case_data: activeCase
+          case_data: activeCase || undefined
         }
       );
 

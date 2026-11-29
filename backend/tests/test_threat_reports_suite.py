@@ -15,6 +15,8 @@ sys.path.insert(0, str(BASE_DIR))
 
 from app.main import app
 from app.db.session import get_db
+from app.models.threat_intel import ThreatIndicatorModel
+from app.models.case import CaseModel
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -313,6 +315,30 @@ class TestThreatIntelligenceAndReportsSuite(unittest.TestCase):
 
     def test_11_operational_view_excludes_demo_indicators(self):
         """Test that operational view hides demo fixtures (CASE-1024 and CASE-TEST-VALIDATION), while archive view includes them."""
+        # Seed test fixtures into isolated test database
+        with self.TestSessionLocal() as s:
+            if not s.query(ThreatIndicatorModel).filter(ThreatIndicatorModel.case_id == "CASE-1024").first():
+                s.add(ThreatIndicatorModel(
+                    case_id="CASE-1024",
+                    indicator="185.220.101.42",
+                    indicator_type="IPv4",
+                    reputation="Confirmed Malicious",
+                    details="Historical demo indicator",
+                    confidence=95,
+                    first_seen="2026-09-08"
+                ))
+            if not s.query(ThreatIndicatorModel).filter(ThreatIndicatorModel.case_id == "CASE-TEST-VALIDATION").first():
+                s.add(ThreatIndicatorModel(
+                    case_id="CASE-TEST-VALIDATION",
+                    indicator="test-domain-archive.org",
+                    indicator_type="Domain",
+                    reputation="Suspicious",
+                    details="Test validation indicator",
+                    confidence=70,
+                    first_seen="2026-09-08"
+                ))
+            s.commit()
+
         res_op = self.client.get("/api/threat-intelligence?view=operational")
         self.assertEqual(res_op.status_code, 200)
         op_items = res_op.json()
@@ -404,7 +430,9 @@ class TestThreatIntelligenceAndReportsSuite(unittest.TestCase):
 
     def test_16_ioc_exports_all_formats(self):
         """Test STIX 2.1, JSON, CSV, and TXT machine-readable IOC exports for investigation case."""
-        case_id = "CASE-2611-2889"
+        with self.TestSessionLocal() as s:
+            active_c = s.query(CaseModel).first()
+            case_id = active_c.case_id if active_c else "CASE-2611-8100"
         # 1. STIX 2.1
         res_stix = self.client.get(f"/api/cases/{case_id}/iocs/export?format=stix")
         self.assertEqual(res_stix.status_code, 200)

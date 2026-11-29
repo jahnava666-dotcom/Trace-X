@@ -715,6 +715,59 @@ class GmailService:
             "message": f"Successfully re-analyzed {analyzed_count} emails ({failed_count} failed)."
         }
 
+    @staticmethod
+    async def run_periodic_background_sync(interval_seconds: Optional[int] = None):
+        """
+        Production Background Mailbox Poller.
+        Continuously polls connected active Gmail accounts at a configurable interval (default: 60-120 seconds).
+        Supports incremental sync across Inbox, Spam, and Trash.
+        Ensures idempotent processing (zero duplicates) via unique gmail_message_id.
+        Triggers real-time threat analysis, evidence archiving, and notification outbox dispatch.
+        Gracefully handles cancellation on shutdown.
+        """
+        import asyncio
+        from ..db.session import SessionLocal
+
+        if interval_seconds is None:
+            interval_seconds = getattr(settings, "GMAIL_AUTO_SYNC_INTERVAL_SECONDS", 60)
+            if interval_seconds < 30:
+                interval_seconds = 60
+
+        print(f"[TRACE-X Gmail Daemon] Initialized background polling daemon (interval: {interval_seconds}s).")
+
+        while True:
+            try:
+                await asyncio.sleep(interval_seconds)
+                db: Session = SessionLocal()
+                try:
+                    active_accounts = db.query(GmailAccountModel).filter(
+                        GmailAccountModel.is_active == True,
+                        GmailAccountModel.sync_status != "paused",
+                        GmailAccountModel.sync_status != "syncing"
+                    ).all()
+
+                    for account in active_accounts:
+                        try:
+                            # Execute non-blocking synchronization
+                            sync_result = await GmailService.sync_account_messages(
+                                account=account,
+                                db=db,
+                                max_messages=25,
+                                sync_type="background_auto"
+                            )
+                            if sync_result.get("imported", 0) > 0:
+                                print(f"[TRACE-X Gmail Daemon] Auto-synced {sync_result['imported']} new message(s) for account {account.email}.")
+                        except Exception as acc_err:
+                            print(f"[TRACE-X Gmail Daemon Warning] Failed syncing account {account.email}: {acc_err}")
+                finally:
+                    db.close()
+            except asyncio.CancelledError:
+                print("[TRACE-X Gmail Daemon] Background polling daemon received shutdown signal.")
+                break
+            except Exception as loop_err:
+                print(f"[TRACE-X Gmail Daemon Error] Polling iteration error: {loop_err}")
+                await asyncio.sleep(5)
+
 def email_hash_bytes(data: bytes) -> str:
     import hashlib
     return hashlib.sha256(data).hexdigest()

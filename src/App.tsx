@@ -12,7 +12,6 @@ import { ThreatIntelView } from './components/pages/ThreatIntelView';
 import { ReportsView } from './components/pages/ReportsView';
 import { SettingsView } from './components/pages/SettingsView';
 import { GmailInboxView } from './components/mailbox/GmailInboxView';
-import { CASE_1024, RECENT_INVESTIGATIONS, MOCK_REPORTS } from './data/mockData';
 import { EmailInvestigationCase } from './types/forensics';
 import { apiClient } from './api/client';
 import { useAuth } from './context/AuthContext';
@@ -48,11 +47,11 @@ export const App: React.FC = () => {
     return 'landing';
   });
 
-  const [activeCase, setActiveCase] = useState<EmailInvestigationCase>(CASE_1024);
-  const [casesList, setCasesList] = useState<EmailInvestigationCase[]>(RECENT_INVESTIGATIONS);
-  const [isDemoFallback, setIsDemoFallback] = useState(true);
+  const [activeCase, setActiveCase] = useState<EmailInvestigationCase | null>(null);
+  const [casesList, setCasesList] = useState<EmailInvestigationCase[]>([]);
+  const [isDemoFallback, setIsDemoFallback] = useState(false);
   const [dashboardStats, setDashboardStats] = useState<DashboardStats | undefined>(undefined);
-  const [reportsList, setReportsList] = useState(MOCK_REPORTS);
+  const [reportsList, setReportsList] = useState<any[]>([]);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [investigationsFilter, setInvestigationsFilter] = useState<string>('All');
   const [analysisError, setAnalysisError] = useState<string | null>(null);
@@ -60,22 +59,30 @@ export const App: React.FC = () => {
   // Stored analysis result while animation runs
   const pendingAnalysisRef = useRef<EmailInvestigationCase | null>(null);
 
-  // Load investigations & dashboard stats from Supabase
+  // Load investigations & dashboard stats from backend
   const loadData = useCallback(async () => {
     try {
-      const { cases, isDemo } = await apiClient.getInvestigations();
+      const { cases } = await apiClient.getInvestigations();
       setCasesList(cases);
-      setIsDemoFallback(isDemo);
+      setIsDemoFallback(false);
+
+      if (cases && cases.length > 0) {
+        setActiveCase((prev) => {
+          if (prev && cases.some((c) => c.caseId === prev.caseId)) return prev;
+          return cases[0];
+        });
+      }
 
       const stats = await fetchDashboardStats();
       setDashboardStats(stats);
 
       const reports = await apiClient.getReports();
-      if (reports && reports.length > 0) {
-        setReportsList(reports);
-      }
+      setReportsList(reports || []);
     } catch (err) {
       console.warn('[TRACE-X] Error loading initial data:', err);
+      setCasesList([]);
+      setReportsList([]);
+      setIsDemoFallback(false);
     }
   }, []);
 
@@ -161,8 +168,7 @@ export const App: React.FC = () => {
   };
 
   const handleViewDemo = () => {
-    setActiveCase({ ...CASE_1024, isSimulatedDemo: true });
-    setCurrentView('results');
+    setCurrentView('dashboard');
   };
 
   // 2. Analyze Email Flow
@@ -179,16 +185,9 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleUseDemoEmail = async () => {
-    setAnalysisError(null);
-    setCurrentView('analyzing');
-    try {
-      const demoResult = await apiClient.analyzeEmail({ isDemo: true });
-      pendingAnalysisRef.current = { ...demoResult, isSimulatedDemo: true };
-    } catch (err: any) {
-      console.warn('[TRACE-X] Error loading backend demo case:', err);
-      pendingAnalysisRef.current = { ...CASE_1024, isSimulatedDemo: true };
-    }
+  const handleUseDemoEmail = () => {
+    setAnalysisError('Synthetic demo cases are disabled. Please upload a real .eml / .msg file or connect your Gmail account.');
+    setCurrentView('analyze');
   };
 
   const handleAnalysisAnimationComplete = () => {
@@ -377,7 +376,7 @@ export const App: React.FC = () => {
 
             {currentView === 'threat-intel' && (
               <ThreatIntelView
-                indicators={activeCase.threatIntel}
+                indicators={activeCase?.threatIntel}
                 onRefresh={loadData}
                 onSelectCase={handleSelectCaseById}
               />

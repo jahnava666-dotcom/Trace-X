@@ -235,10 +235,10 @@ export async function fetchEvidenceStats(): Promise<EvidenceVaultStats> {
     console.warn('[TRACE-X Evidence] Stats API fetch error:', err);
   }
   return {
-    totalGenuine: 43,
-    totalQuarantined: 4,
-    totalVerified: 43,
+    totalGenuine: 0,
+    totalQuarantined: 0,
+    totalVerified: 0,
     totalTampered: 0,
-    totalEvidence: 47,
+    totalEvidence: 0,
   };
 }

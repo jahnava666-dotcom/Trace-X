@@ -1,10 +1,20 @@
+import sys
 import unittest
 import asyncio
 from unittest.mock import patch
+from pathlib import Path
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from app.main import app
-from app.db.session import SessionLocal
+from app.db.session import get_db, Base
 from app.models.case import CaseModel
 from app.models.report import ReportModel
 from app.models.gmail import GmailSyncedMessageModel
@@ -24,12 +34,26 @@ from app.services.ai_chat_service import process_chat_message
 
 
 class TestAssistantToolsAndReports(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.test_engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        Base.metadata.create_all(bind=cls.test_engine)
+        cls.TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=cls.test_engine)
+
     def setUp(self):
+        def override_get_db():
+            db = self.TestingSessionLocal()
+            try:
+                yield db
+            finally:
+                db.close()
+        app.dependency_overrides[get_db] = override_get_db
         self.client = TestClient(app)
-        self.db = SessionLocal()
+        self.db = self.TestingSessionLocal()
 
     def tearDown(self):
         self.db.close()
+        app.dependency_overrides.clear()
 
     def test_all_seventeen_tools_registered(self):
         """Verify all 17 specified assistant tools exist in TOOL_REGISTRY."""

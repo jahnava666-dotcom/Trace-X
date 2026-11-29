@@ -27,8 +27,23 @@ async def lifespan(app: FastAPI):
 
     print(f"[TRACE-X] Starting {settings.PROJECT_NAME} v{settings.PROJECT_VERSION}")
     init_db()
+
+    # Launch background periodic Gmail polling daemon (auto-sync for connected mailboxes)
+    import asyncio
+    from .services.gmail_service import GmailService
+    polling_interval = getattr(settings, "GMAIL_AUTO_SYNC_INTERVAL_SECONDS", 60)
+    daemon_task = asyncio.create_task(
+        GmailService.run_periodic_background_sync(interval_seconds=polling_interval)
+    )
+
     yield
+
     # Shutdown
+    daemon_task.cancel()
+    try:
+        await daemon_task
+    except asyncio.CancelledError:
+        pass
     print(f"[TRACE-X] Backend server shutting down.")
 
 app = FastAPI(

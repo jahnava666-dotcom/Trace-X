@@ -1,7 +1,13 @@
 import os
+import sys
 import unittest
 import asyncio
 from pathlib import Path
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -42,13 +48,32 @@ Message-ID: <perf-review-2026@mail-sender.net>
 Content-Type: text/plain
 """
 
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker, Session
+from sqlalchemy.pool import StaticPool
+from app.db.session import get_db, Base
+
 class TestAnalyzeEmailModule(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.test_engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        Base.metadata.create_all(bind=cls.test_engine)
+        cls.TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=cls.test_engine)
+
     def setUp(self):
+        def override_get_db():
+            db = self.TestingSessionLocal()
+            try:
+                yield db
+            finally:
+                db.close()
+        app.dependency_overrides[get_db] = override_get_db
         self.client = TestClient(app)
-        self.db: Session = SessionLocal()
+        self.db: Session = self.TestingSessionLocal()
 
     def tearDown(self):
         self.db.close()
+        app.dependency_overrides.clear()
 
     def test_file_validation_rules(self):
         """Test validate_file_payload across valid, corrupt, empty, oversized, and spoofed files."""
@@ -178,25 +203,13 @@ class TestAnalyzeEmailModule(unittest.TestCase):
         self.assertIsNotNone(db_case)
 
     def test_use_demo_email_endpoint(self):
-        """Test POST /api/analyze-email with isDemo=true returning CASE-1024."""
+        """Test POST /api/analyze-email without file/content is rejected (Zero synthetic demo fallback)."""
         res = self.client.post(
             "/api/analyze-email",
             data={"isDemo": "true"}
         )
-        self.assertEqual(res.status_code, 200, res.text)
-        data = res.json()
-        self.assertEqual(data["caseId"], "CASE-1024")
-        self.assertTrue(data.get("isSimulatedDemo", False))
-        self.assertIn("phishing", data["summary"].lower())
-        self.assertEqual(data["riskScore"], 92)
-        self.assertEqual(data["verdict"], "Critical Threat")
-        self.assertEqual(data["auth"]["spf"]["status"], "FAIL")
-        self.assertEqual(data["auth"]["dmarc"]["status"], "FAIL")
-
-        # Verify indicators include phishing, zip dropper, and bulletproof IP
-        iocs = data.get("iocs", {})
-        self.assertIn("185.220.101.42", iocs.get("ips", []))
-        self.assertTrue(any("Invoice_2026.zip" in a.get("filename", "") for a in iocs.get("attachments", [])))
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("Synthetic demo cases are disabled", res.json().get("detail", ""))
 
     def test_forged_authentication_results_protection(self):
         """

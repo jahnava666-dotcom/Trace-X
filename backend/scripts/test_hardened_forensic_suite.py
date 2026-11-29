@@ -116,7 +116,7 @@ def run_tests():
     prod_s = ProdTempSession()
     prod_last_evt = prod_s.query(AuditLogModel).order_by(AuditLogModel.id.desc()).first()
     prod_event_count = prod_s.query(AuditLogModel).count()
-    prod_head_hash = prod_last_evt.curr_hash if prod_last_evt else "NONE"
+    prod_head_hash = (prod_last_evt.curr_hash or GENESIS_HASH) if prod_last_evt else GENESIS_HASH
     prod_head_seq = (prod_last_evt.sequence_number or prod_last_evt.id) if prod_last_evt else 0
     prod_s.close()
     prod_temp_engine.dispose()
@@ -137,10 +137,12 @@ def run_tests():
     DISPOSABLE_VAULT_DIR.mkdir(parents=True, exist_ok=True)
     (DISPOSABLE_VAULT_DIR / ".staging").mkdir(parents=True, exist_ok=True)
 
-    # Copy CASE-1024 artifacts to test vault
-    prod_case_dir = PROD_VAULT_DIR / "CASE-1024"
-    if prod_case_dir.exists():
-        shutil.copytree(str(prod_case_dir), str(DISPOSABLE_VAULT_DIR / "CASE-1024"))
+    # Copy active case artifacts to test vault
+    for item in PROD_VAULT_DIR.iterdir():
+        if item.is_dir() and not item.name.startswith("."):
+            dest_item = DISPOSABLE_VAULT_DIR / item.name
+            if not dest_item.exists():
+                shutil.copytree(str(item), str(dest_item))
     if (PROD_VAULT_DIR / "custody_checkpoint.json").exists():
         shutil.copy2(str(PROD_VAULT_DIR / "custody_checkpoint.json"), str(DISPOSABLE_CHECKPOINT_FILE))
 
@@ -451,11 +453,14 @@ def run_tests():
         # -------------------------------------------------------------
         print("[TEST 9] Verifying evidence restoration after tamper detection...")
         sample_content = b"TRACE-X TEST EVIDENCE: Tamper Restoration State Machine Validation Payload"
+        active_c = db.query(CaseModel).first()
+        target_case_id = active_c.case_id if active_c else "CASE-TEST"
+
         ev_item, orig_hash = evidence_service.store_evidence_file(
             db=db,
             file_bytes=sample_content,
             filename="tamper_lifecycle_test.eml",
-            investigation_id="CASE-1024",
+            investigation_id=target_case_id,
             evidence_type="RFC-822 EML File",
             description="Tamper restoration test evidence"
         )
@@ -516,7 +521,7 @@ def run_tests():
         # -------------------------------------------------------------
         print("[TEST 11] Testing database failure recovery and compensating cleanup...")
         test_bytes = b"Compensating cleanup verification payload bytes"
-        initial_vault_files = list((DISPOSABLE_VAULT_DIR / "CASE-1024").glob("*"))
+        initial_vault_files = list((DISPOSABLE_VAULT_DIR / target_case_id).glob("*")) if (DISPOSABLE_VAULT_DIR / target_case_id).exists() else []
 
         try:
             evidence_service.store_evidence_file(
@@ -530,7 +535,7 @@ def run_tests():
         except Exception:
             pass
 
-        after_vault_files = list((DISPOSABLE_VAULT_DIR / "CASE-1024").glob("*"))
+        after_vault_files = list((DISPOSABLE_VAULT_DIR / target_case_id).glob("*")) if (DISPOSABLE_VAULT_DIR / target_case_id).exists() else []
         assert len(initial_vault_files) == len(after_vault_files)
         print(f"  ✓ TEST 11 PASSED: Zero orphaned files created on failed deposit; compensating cleanup validated.\n")
 
@@ -540,7 +545,7 @@ def run_tests():
         print("[TEST 12] Testing cross-user access rejection...")
         from fastapi import HTTPException
         try:
-            evidence_service.check_case_authorization(db=db, case_id="CASE-1024", user_id="unauthorized-intruder-mallory")
+            evidence_service.check_case_authorization(db=db, case_id=target_case_id, user_id="unauthorized-intruder-mallory")
             assert False, "Unauthorized user was not rejected!"
         except HTTPException as http_exc:
             assert http_exc.status_code == 403

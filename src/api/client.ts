@@ -1,4 +1,4 @@
-import { CASE_1024, RECENT_INVESTIGATIONS, MOCK_REPORTS, AI_PRESET_RESPONSES } from '../data/mockData';
+import { AI_PRESET_RESPONSES } from '../data/mockData';
 import {
   EmailInvestigationCase,
   GeneratedReport,
@@ -126,26 +126,9 @@ export const apiClient = {
 
   // POST /api/analyze-email
   analyzeEmail: async (input: { file?: File; rawText?: string; isDemo?: boolean }): Promise<EmailInvestigationCase> => {
-    // If explicit demo requested
-    if (input.isDemo) {
-      try {
-        const formData = new FormData();
-        formData.append('isDemo', 'true');
-        const res = await fetch(`${API_BASE_URL}/api/analyze-email`, {
-          method: 'POST',
-          body: formData
-        });
-        if (res.ok) {
-          const data = await res.json();
-          return { ...data, isSimulatedDemo: true };
-        }
-      } catch {
-        // fallback
-      }
-      return {
-        ...CASE_1024,
-        isSimulatedDemo: true
-      };
+    // Synthetic demo cases are disabled in production
+    if (input.isDemo && !input.file && !input.rawText) {
+      throw new Error('Synthetic demo cases are disabled in production. Please upload an email artifact (.eml, .msg) or paste raw RFC-822 header text.');
     }
 
     const formData = new FormData();
@@ -209,7 +192,7 @@ export const apiClient = {
       const res = await fetch(`${API_BASE_URL}/api/cases`);
       if (res.ok) {
         const cases: EmailInvestigationCase[] = await res.json();
-        if (cases && cases.length > 0) {
+        if (Array.isArray(cases)) {
           return { cases, isDemo: false };
         }
       }
@@ -217,8 +200,8 @@ export const apiClient = {
       console.warn('[TRACE-X] Error fetching cases from backend API:', err);
     }
     return {
-      cases: RECENT_INVESTIGATIONS.map((c) => ({ ...c, isSimulatedDemo: true })),
-      isDemo: true
+      cases: [],
+      isDemo: false
     };
   },
 
@@ -232,7 +215,7 @@ export const apiClient = {
     } catch (err) {
       console.warn(`[TRACE-X] Error fetching case ${id}:`, err);
     }
-    return CASE_1024;
+    return null;
   },
 
   // PATCH /api/cases/{id}/status
@@ -442,22 +425,12 @@ export const apiClient = {
         body: JSON.stringify({ caseId, format })
       });
       if (res.ok) return await res.json();
-    } catch (err) {
+      const errData = await res.json().catch(() => null);
+      throw new Error(errData?.detail || `Failed to generate report for ${caseId}`);
+    } catch (err: any) {
       console.warn('[TRACE-X] Report generation API request error:', err);
+      throw err;
     }
-
-    // Fallback report
-    return {
-      reportId: `REP-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`,
-      caseId,
-      title: `Forensic Dossier: ${caseId}`,
-      threatLevel: CASE_1024.verdict,
-      riskScore: CASE_1024.riskScore,
-      createdAt: 'Just now',
-      author: 'TRACE-X Forensic Engine (Automated SOC Tier 2)',
-      format,
-      summary: `Automated forensic export containing header anomalies, IOCs, SPF/DKIM/DMARC breakdown, and remediation plan for ${caseId}.`
-    };
   },
 
   // GET /api/reports
