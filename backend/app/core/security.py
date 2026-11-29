@@ -371,3 +371,73 @@ GEOLOCATION_DISCLAIMER = (
     "IP geolocation represents network infrastructure routing and Autonomous System (ASN) intelligence. "
     "It does not prove or establish the physical location, identity, or personal device of an attacker."
 )
+
+# =============================================================================
+# Enterprise Password Hashing & Policy Verification (PBKDF2-HMAC-SHA256)
+# =============================================================================
+
+def hash_password(password: str, salt: Optional[bytes] = None, iterations: int = 600000) -> str:
+    """
+    Hash a password using PBKDF2-HMAC-SHA256 with 600,000 iterations (NIST recommendation).
+    Format: pbkdf2_sha256$<iterations>$<salt_hex>$<hash_hex>
+    """
+    if not password:
+        raise ValueError("Password cannot be empty.")
+    if salt is None:
+        salt = secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
+    return f"pbkdf2_sha256${iterations}${salt.hex()}${dk.hex()}"
+
+def verify_password(plain_password: str, hashed_password: str) -> bool:
+    """
+    Verify a plaintext password against a stored PBKDF2 hash using constant-time comparison.
+    """
+    if not plain_password or not hashed_password:
+        return False
+    try:
+        parts = hashed_password.split("$")
+        if len(parts) != 4 or parts[0] != "pbkdf2_sha256":
+            return False
+        iterations = int(parts[1])
+        salt = bytes.fromhex(parts[2])
+        expected_hash = parts[3]
+        actual_dk = hashlib.pbkdf2_hmac("sha256", plain_password.encode("utf-8"), salt, iterations)
+        return hmac.compare_digest(actual_dk.hex(), expected_hash)
+    except Exception:
+        return False
+
+def validate_password_strength(password: str) -> Tuple[bool, Optional[str]]:
+    """
+    Validate password meets enterprise SOC policy:
+    - At least 8 characters (prefer >= 10)
+    - At most 128 characters
+    - At least one uppercase letter [A-Z]
+    - At least one lowercase letter [a-z]
+    - At least one digit [0-9]
+    - At least one special symbol [!@#$%^&*(),.?":{}|<>]
+    - Rejects common weak passwords
+    """
+    if not password:
+        return False, "Password cannot be empty."
+    if len(password) < 8:
+        return False, "Password must be at least 8 characters long."
+    if len(password) > 128:
+        return False, "Password cannot exceed 128 characters."
+    if not re.search(r"[A-Z]", password):
+        return False, "Password must contain at least one uppercase letter (A-Z)."
+    if not re.search(r"[a-z]", password):
+        return False, "Password must contain at least one lowercase letter (a-z)."
+    if not re.search(r"[0-9]", password):
+        return False, "Password must contain at least one numeric digit (0-9)."
+    if not re.search(r"[!@#$%^&*(),.?\":{}|<>\-_=+[\]\\/`~]", password):
+        return False, "Password must contain at least one special character (e.g. !@#$%^&*)."
+    
+    lower_pw = password.lower()
+    common_weak = {
+        "password", "password123", "admin123", "12345678", "qwerty123", "tracex123",
+        "changeme123", "welcome123", "letmein123"
+    }
+    if lower_pw in common_weak:
+        return False, "Password is too common or predictable. Choose a stronger passphrase."
+
+    return True, None

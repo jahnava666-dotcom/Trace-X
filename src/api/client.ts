@@ -1112,6 +1112,50 @@ export const apiClient = {
     }
   },
 
+  // POST /api/settings/change-password
+  changePassword: async (payload: {
+    currentPassword: string;
+    newPassword: string;
+    confirmPassword: string;
+  }): Promise<{ success: boolean; message: string }> => {
+    try {
+      const res = await authFetch(`${API_BASE_URL}/api/settings/change-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { success: false, message: data.detail || 'Password change failed.' };
+      }
+      return { success: true, message: data.message || 'Password changed successfully.' };
+    } catch (err) {
+      return { success: false, message: err instanceof Error ? err.message : 'Network error changing password.' };
+    }
+  },
+
+  // POST /api/settings/confirm-password-reset
+  confirmPasswordReset: async (payload: {
+    token: string;
+    newPassword: string;
+    confirmPassword: string;
+  }): Promise<{ success: boolean; message: string }> => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/settings/confirm-password-reset`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { success: false, message: data.detail || 'Failed to reset password.' };
+      }
+      return { success: true, message: data.message || 'Password reset successful.' };
+    } catch (err) {
+      return { success: false, message: err instanceof Error ? err.message : 'Network error resetting password.' };
+    }
+  },
+
   // POST /api/settings/test-notification
   sendTestNotification: async (email?: string): Promise<{
     status: 'SUCCESS' | 'NOT_CONFIGURED' | 'DELIVERY_ERROR';
@@ -1163,6 +1207,10 @@ export interface SettingsProviders {
   emailAlerts: 'CONFIGURED' | 'NOT_CONFIGURED';
   criticalAlerts: 'CONFIGURED' | 'NOT_CONFIGURED';
   passwordReset: 'CONFIGURED' | 'NOT_CONFIGURED';
+  missingEnvVars?: string[];
+  smtpHost?: string | null;
+  smtpPort?: number;
+  useTls?: boolean;
 }
 
 export interface UserSettingsResponse {

@@ -234,12 +234,9 @@ export const Navbar: React.FC<NavbarProps> = ({
             </div>
             <div className="flex flex-col">
               <div className="flex items-center gap-1.5">
-                <span className="text-lg font-bold tracking-tight text-slate-900">TRACE-X</span>
-                <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-blue-700 font-mono">
-                  SIH 2026 Core
-                </span>
+                <span className="text-lg font-bold tracking-tight text-slate-900 dark:text-white">TRACE-X</span>
               </div>
-              <span className="hidden text-[10px] font-medium text-slate-500 sm:inline-block">
+              <span className="hidden text-[10px] font-medium text-slate-500 sm:inline-block dark:text-slate-400">
                 AI Email Threat & Forensic Intelligence
               </span>
             </div>

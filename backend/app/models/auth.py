@@ -54,3 +54,48 @@ class SingleUseAuthCodeModel(Base):
     expires_at = Column(DateTime, nullable=False)
     is_consumed = Column(Boolean, default=False)
 
+class UserAccountModel(Base):
+    """
+    Persistent server-side user credentials and account security controls.
+    Enforces PBKDF2-HMAC-SHA256 password hashing, brute-force lockout, and transactional updates.
+    """
+    __tablename__ = "user_accounts"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(String(128), nullable=False, unique=True, index=True)
+    email = Column(String(255), nullable=False, unique=True, index=True)
+    password_hash = Column(String(255), nullable=True)
+    failed_login_attempts = Column(Integer, default=0, nullable=False)
+    locked_until = Column(DateTime, nullable=True)
+    password_updated_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    def to_dict(self):
+        return {
+            "userId": self.user_id,
+            "email": self.email,
+            "hasPassword": bool(self.password_hash),
+            "failedLoginAttempts": self.failed_login_attempts,
+            "isLocked": bool(self.locked_until and self.locked_until > datetime.utcnow()),
+            "passwordUpdatedAt": self.password_updated_at.isoformat() if self.password_updated_at else None,
+            "createdAt": self.created_at.isoformat() if self.created_at else None
+        }
+
+class PasswordResetTokenModel(Base):
+    """
+    Single-use cryptographic reset tokens.
+    Only the SHA-256 hash of the random token is stored in the database.
+    Tokens are short-lived (15 minutes) and invalidated upon use or re-issuance.
+    """
+    __tablename__ = "password_reset_tokens"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(String(128), nullable=False, index=True)
+    email = Column(String(255), nullable=False, index=True)
+    token_hash = Column(String(64), nullable=False, unique=True, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    is_used = Column(Boolean, default=False, nullable=False)
+    attempts = Column(Integer, default=0, nullable=False)
+
+

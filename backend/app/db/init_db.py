@@ -7,7 +7,13 @@ from ..models.threat_intel import ThreatIndicatorModel
 from ..models.audit import AuditLogModel
 from ..models.report import ReportModel
 from ..models.gmail import GmailAccountModel, GmailSyncedMessageModel, GmailSyncLogModel
-from ..models.auth import RevokedTokenModel, OAuthStateModel, SingleUseAuthCodeModel
+from ..models.auth import (
+    RevokedTokenModel,
+    OAuthStateModel,
+    SingleUseAuthCodeModel,
+    UserAccountModel,
+    PasswordResetTokenModel
+)
 from ..models.settings import UserSettingsModel
 from ..models.notification_outbox import NotificationOutboxModel
 from ..core.security import FORENSIC_INTEGRITY_DISCLAIMER

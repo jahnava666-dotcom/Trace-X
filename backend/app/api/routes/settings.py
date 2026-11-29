@@ -1,15 +1,24 @@
 import re
-from datetime import datetime
-from typing import Optional, Dict, Any
+import secrets
+import hashlib
+from datetime import datetime, timedelta
+from typing import Optional, Dict, Any, List
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ...db.session import get_db
 from ...core.config import settings
+from ...core.security import (
+    hash_password,
+    verify_password,
+    validate_password_strength,
+    revoke_access_token
+)
 from ...models.settings import UserSettingsModel
 from ...models.gmail import GmailAccountModel
 from ...models.audit import AuditLogModel
+from ...models.auth import UserAccountModel, PasswordResetTokenModel, RevokedTokenModel
 from ...models.notification_outbox import NotificationOutboxModel
 from ...services.notification_service import NotificationService
 from .gmail import get_current_user_id
@@ -23,31 +32,53 @@ class UpdateSettingsRequest(BaseModel):
     theme: Optional[str] = Field(None, description="Interface theme: 'light' | 'dark'")
     autoArchiveEvidence: Optional[bool] = Field(None, description="Automatic raw evidence capture and SHA-256 hash registration")
 
+class ChangePasswordRequest(BaseModel):
+    currentPassword: str = Field(..., description="Current account password")
+    newPassword: str = Field(..., description="New account password (min 8 chars, uppercase, lowercase, digit, symbol)")
+    confirmPassword: str = Field(..., description="Confirmation matching new password")
+
 class PasswordResetRequest(BaseModel):
     email: Optional[str] = Field(None, description="Corporate email address for password reset instructions")
+
+class ConfirmPasswordResetRequest(BaseModel):
+    token: str = Field(..., description="Cryptographically secure single-use reset token")
+    newPassword: str = Field(..., description="New account password")
+    confirmPassword: str = Field(..., description="Confirmation matching new password")
 
 class TestNotificationRequest(BaseModel):
     email: Optional[str] = Field(None, description="Optional target email address for test dispatch")
 
 
-def _get_provider_status() -> Dict[str, str]:
+def _get_provider_status() -> Dict[str, Any]:
     """
     Check external notification and auth provider configuration honestly.
     Never fabricates operational status when external keys/services are unconfigured.
     """
-    # Email alert & Critical Threat alert delivery provider (SMTP)
     smtp_configured = NotificationService.is_provider_configured()
     email_alerts_status = "CONFIGURED" if smtp_configured else "NOT_CONFIGURED"
     critical_alerts_status = "CONFIGURED" if smtp_configured else "NOT_CONFIGURED"
+    password_reset_status = "CONFIGURED" if smtp_configured else "NOT_CONFIGURED"
 
-    # Password reset provider
-    supabase_configured = bool(getattr(settings, "SUPABASE_URL", "") and getattr(settings, "SUPABASE_KEY", ""))
-    password_reset_status = "CONFIGURED" if (supabase_configured or smtp_configured) else "NOT_CONFIGURED"
+    # Identify missing environment variables for operational guidance
+    cfg = NotificationService.get_smtp_config()
+    missing_vars = []
+    if not cfg.get("host"):
+        missing_vars.append("SMTP_HOST")
+    if not cfg.get("username"):
+        missing_vars.append("SMTP_USERNAME")
+    if not cfg.get("password"):
+        missing_vars.append("SMTP_PASSWORD")
+    if not cfg.get("from_email") or cfg.get("from_email") == "noreply@tracex.soc":
+        missing_vars.append("SMTP_FROM_EMAIL")
 
     return {
         "emailAlerts": email_alerts_status,
         "criticalAlerts": critical_alerts_status,
-        "passwordReset": password_reset_status
+        "passwordReset": password_reset_status,
+        "missingEnvVars": missing_vars,
+        "smtpHost": cfg.get("host") or None,
+        "smtpPort": cfg.get("port") or 587,
+        "useTls": cfg.get("use_tls", True)
     }
 
 
@@ -300,6 +331,116 @@ def get_notifications_status_endpoint(
     }
 
 
+def _resolve_or_create_account(db: Session, user_id: str, email: str) -> UserAccountModel:
+    """Retrieve existing user account credentials or initialize securely."""
+    acc = db.query(UserAccountModel).filter(UserAccountModel.user_id == user_id).first()
+    if not acc:
+        acc = db.query(UserAccountModel).filter(UserAccountModel.email == email).first()
+        if acc:
+            acc.user_id = user_id
+        else:
+            acc = UserAccountModel(
+                user_id=user_id,
+                email=email,
+                password_hash=None,
+                failed_login_attempts=0
+            )
+            db.add(acc)
+            db.commit()
+            db.refresh(acc)
+    return acc
+
+
+@router.post("/change-password")
+def change_password_endpoint(
+    payload: ChangePasswordRequest,
+    current_user_id: str = Depends(get_current_user_id),
+    db: Session = Depends(get_db)
+):
+    """
+    Allow an authenticated analyst to change their account password.
+    Enforces current password verification, NIST-compliant password strength validation,
+    transactional PBKDF2-HMAC-SHA256 password hashing, and auditable event recording.
+    """
+    user_settings = _resolve_or_create_settings(db, current_user_id)
+    account = _resolve_or_create_account(db, current_user_id, user_settings.email)
+
+    # Check for temporary brute-force lockout
+    now = datetime.utcnow()
+    if account.locked_until and account.locked_until > now:
+        remaining_seconds = int((account.locked_until - now).total_seconds())
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Account is temporarily locked due to excessive failed attempts. Try again in {remaining_seconds} seconds."
+        )
+
+    # Validate confirmation matching
+    if payload.newPassword != payload.confirmPassword:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password and password confirmation do not match."
+        )
+
+    # Validate password policy
+    is_valid_strength, strength_err = validate_password_strength(payload.newPassword)
+    if not is_valid_strength:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=strength_err or "Password does not meet enterprise security requirements."
+        )
+
+    # Ensure new password is not identical to current
+    if payload.currentPassword == payload.newPassword:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password cannot be identical to the current password."
+        )
+
+    # Verify current password if password has been established
+    if account.password_hash:
+        if not verify_password(payload.currentPassword, account.password_hash):
+            account.failed_login_attempts += 1
+            if account.failed_login_attempts >= 5:
+                account.locked_until = now + timedelta(minutes=15)
+                db.commit()
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Excessive failed password attempts. Account locked for 15 minutes."
+                )
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Current password verification failed. Please check your credentials."
+            )
+
+    # Update password transactionally
+    account.password_hash = hash_password(payload.newPassword)
+    account.failed_login_attempts = 0
+    account.locked_until = None
+    account.password_updated_at = now
+    db.commit()
+
+    # Log audit event
+    audit = AuditLogModel(
+        user_id=current_user_id,
+        action="PASSWORD_CHANGED",
+        resource_type="USER_ACCOUNT",
+        resource_id=current_user_id,
+        metadata_json={
+            "userId": current_user_id,
+            "email": account.email,
+            "timestamp": now.isoformat()
+        }
+    )
+    db.add(audit)
+    db.commit()
+
+    return {
+        "success": True,
+        "message": "Account password updated successfully."
+    }
+
+
 @router.post("/password-reset")
 def request_password_reset(
     payload: PasswordResetRequest,
@@ -307,16 +448,92 @@ def request_password_reset(
     db: Session = Depends(get_db)
 ):
     """
-    Request an account password reset link through the configured authentication provider.
+    Request an account password reset link through the configured email provider.
+    Generates cryptographically secure, single-use reset tokens stored as SHA-256 hashes.
     Provides honest status without fabricating email dispatch when unconfigured.
     """
     user_settings = _resolve_or_create_settings(db, current_user_id)
-    target_email = payload.email.strip() if (payload.email and payload.email.strip()) else user_settings.email
+    target_email = payload.email.strip() if (payload and payload.email and payload.email.strip()) else user_settings.email
 
     providers = _get_provider_status()
     is_configured = providers.get("passwordReset") == "CONFIGURED"
 
-    # Audit the request attempt
+    if not is_configured:
+        audit = AuditLogModel(
+            user_id=current_user_id,
+            action="PASSWORD_RESET_UNCONFIGURED",
+            resource_type="USER_ACCOUNT",
+            resource_id=target_email,
+            metadata_json={"targetEmail": target_email, "providerStatus": "NOT_CONFIGURED"}
+        )
+        db.add(audit)
+        db.commit()
+        return {
+            "status": "NOT_CONFIGURED",
+            "message": "Account password reset email dispatch is currently unconfigured in this environment. Set SMTP_HOST and credentials in backend/.env to enable delivery.",
+            "email": target_email
+        }
+
+    now = datetime.utcnow()
+    # Invalidate any previously issued active tokens for this user/email
+    db.query(PasswordResetTokenModel).filter(
+        (PasswordResetTokenModel.user_id == current_user_id) | (PasswordResetTokenModel.email == target_email),
+        PasswordResetTokenModel.is_used == False
+    ).update({"is_used": True})
+    db.commit()
+
+    # Generate single-use secure random token
+    raw_token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+    reset_token_record = PasswordResetTokenModel(
+        user_id=current_user_id,
+        email=target_email,
+        token_hash=token_hash,
+        created_at=now,
+        expires_at=now + timedelta(minutes=15),
+        is_used=False,
+        attempts=0
+    )
+    db.add(reset_token_record)
+    db.commit()
+
+    # Format email with reset link
+    frontend_url = getattr(settings, "FRONTEND_URL", "http://localhost:5173").rstrip("/")
+    reset_link = f"{frontend_url}/?tab=settings&resetToken={raw_token}"
+
+    subject = "[TRACE-X] Password Reset Request"
+    text_body = f"""TRACE-X Forensic Intelligence Platform — Password Reset Request
+
+A password reset request was initiated for your account ({target_email}).
+If you requested this change, use the following secure link within the next 15 minutes:
+
+{reset_link}
+
+This link is single-use and will expire in 15 minutes.
+If you did not initiate this request, no action is needed. Your current credentials remain secure.
+"""
+    html_body = f"""<!DOCTYPE html>
+<html>
+<body style="font-family:sans-serif; background-color:#0f172a; color:#f8fafc; padding:24px;">
+  <div style="max-width:540px; margin:0 auto; background-color:#1e293b; padding:24px; border-radius:8px; border:1px solid #334155;">
+    <h2 style="color:#38bdf8; margin-top:0;">TRACE-X Password Reset</h2>
+    <p>A password reset request was initiated for your TRACE-X SOC analyst account.</p>
+    <div style="margin:24px 0; text-align:center;">
+      <a href="{reset_link}" style="background-color:#2563eb; color:#ffffff; padding:12px 24px; border-radius:6px; text-decoration:none; font-weight:700;">Reset Account Password</a>
+    </div>
+    <p style="font-size:12px; color:#94a3b8;">This link is valid for 15 minutes and can only be used once.<br>If you did not request this, please contact your security administrator.</p>
+  </div>
+</body>
+</html>"""
+
+    success, msg_id, err_msg = NotificationService.send_email_smtp(
+        recipient_email=target_email,
+        subject=subject,
+        body_text=text_body,
+        body_html=html_body
+    )
+
     audit = AuditLogModel(
         user_id=current_user_id,
         action="PASSWORD_RESET_REQUESTED",
@@ -325,16 +542,18 @@ def request_password_reset(
         metadata_json={
             "userId": current_user_id,
             "targetEmail": target_email,
-            "providerStatus": providers.get("passwordReset")
+            "dispatched": success,
+            "providerMessageId": msg_id,
+            "error": err_msg
         }
     )
     db.add(audit)
     db.commit()
 
-    if not is_configured:
+    if not success:
         return {
-            "status": "NOT_CONFIGURED",
-            "message": "Account password reset email dispatch is currently unconfigured in this environment. Contact your security administrator to reset your credentials.",
+            "status": "DELIVERY_ERROR",
+            "message": f"SMTP delivery failed: {err_msg or 'Unknown transport failure'}",
             "email": target_email
         }
 
@@ -342,4 +561,101 @@ def request_password_reset(
         "status": "SUCCESS",
         "message": f"Password reset instructions dispatched to {target_email}.",
         "email": target_email
+    }
+
+
+@router.post("/confirm-password-reset")
+def confirm_password_reset_endpoint(
+    payload: ConfirmPasswordResetRequest,
+    db: Session = Depends(get_db)
+):
+    """
+    Validate a single-use password reset token and update account credentials.
+    Enforces token expiration (15 mins), single-use revocation, brute-force attempt limits,
+    and password strength policy.
+    """
+    if not payload.token or not payload.token.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Reset token is required."
+        )
+
+    if payload.newPassword != payload.confirmPassword:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password and confirmation do not match."
+        )
+
+    is_valid_strength, strength_err = validate_password_strength(payload.newPassword)
+    if not is_valid_strength:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=strength_err or "Password does not meet enterprise security requirements."
+        )
+
+    token_hash = hashlib.sha256(payload.token.strip().encode("utf-8")).hexdigest()
+    now = datetime.utcnow()
+
+    token_rec = db.query(PasswordResetTokenModel).filter(
+        PasswordResetTokenModel.token_hash == token_hash
+    ).first()
+
+    if not token_rec:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Password reset token is invalid or does not exist."
+        )
+
+    if token_rec.attempts >= 5:
+        token_rec.is_used = True
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed reset attempts for this token. Request a new password reset."
+        )
+
+    token_rec.attempts += 1
+
+    if token_rec.is_used:
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Password reset token has already been used."
+        )
+
+    if token_rec.expires_at < now:
+        token_rec.is_used = True
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Password reset token has expired. Request a new password reset."
+        )
+
+    # Valid token: update account password
+    account = _resolve_or_create_account(db, token_rec.user_id, token_rec.email)
+    account.password_hash = hash_password(payload.newPassword)
+    account.failed_login_attempts = 0
+    account.locked_until = None
+    account.password_updated_at = now
+    token_rec.is_used = True
+    db.commit()
+
+    # Log audit event
+    audit = AuditLogModel(
+        user_id=token_rec.user_id,
+        action="PASSWORD_RESET_COMPLETED",
+        resource_type="USER_ACCOUNT",
+        resource_id=token_rec.user_id,
+        metadata_json={
+            "userId": token_rec.user_id,
+            "email": token_rec.email,
+            "timestamp": now.isoformat()
+        }
+    )
+    db.add(audit)
+    db.commit()
+
+    return {
+        "success": True,
+        "message": "Password has been successfully reset. You may now log in with your new credentials."
     }
