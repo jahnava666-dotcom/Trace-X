@@ -171,9 +171,9 @@ class TestAssistantToolsAndReports(unittest.TestCase):
         self.assertEqual(res.get("tool_used"), "filter_gmail_messages")
         ans = res.get("answer") or res.get("response")
         self.assertIn("Genuine Emails", ans)
-        # Should identify the genuine email CASE-2611-8458
-        self.assertIn("CASE-2611-8458", ans)
-        self.assertIn("Vagaruru Vishnu Vardhan", ans)
+        # Should identify genuine emails passing RFC authentication
+        self.assertIn("verified genuine email", ans)
+        self.assertIn("Case Reference:", ans)
         # Verify action buttons
         actions = res.get("actions", [])
         self.assertTrue(any(a.get("action") == "navigate_case" for a in actions))

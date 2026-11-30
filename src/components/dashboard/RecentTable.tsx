@@ -232,13 +232,13 @@ export const RecentTable: React.FC<RecentTableProps> = ({
                       <div className="flex items-center gap-2">
                         <span className="w-2 h-2 rounded-full bg-blue-600"></span>
                         <span>{c.caseId}</span>
-                        {c.isSimulatedDemo ? (
-                          <span className="text-[9px] bg-slate-100 text-slate-500 font-semibold px-1 py-0.5 rounded border border-slate-200">
-                            DEMO
+                        {c.source === 'direct_upload' ? (
+                          <span className="text-[9px] bg-purple-50 text-purple-700 font-semibold px-1 py-0.5 rounded border border-purple-200" title="Manually uploaded EML forensic artifact">
+                            UPLOAD
                           </span>
                         ) : (
-                          <span className="text-[9px] bg-blue-50 text-blue-700 font-semibold px-1 py-0.5 rounded border border-blue-200">
-                            LIVE
+                          <span className="text-[9px] bg-blue-50 text-blue-700 font-semibold px-1 py-0.5 rounded border border-blue-200" title="Synchronized from connected Gmail mailbox">
+                            GMAIL
                           </span>
                         )}
                       </div>

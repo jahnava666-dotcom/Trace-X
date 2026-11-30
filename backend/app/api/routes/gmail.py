@@ -351,6 +351,9 @@ def get_gmail_status(
     failed_analysis_count = base_query.filter(GmailSyncedMessageModel.analysis_status == "failed").count()
     completed_analysis_count = base_query.filter(GmailSyncedMessageModel.analysis_status == "completed").count()
 
+    poll_interval = getattr(settings, "GMAIL_AUTO_SYNC_INTERVAL_SECONDS", 30)
+    next_sync_time = (account.last_sync_time + timedelta(seconds=poll_interval)).isoformat() if (account and account.last_sync_time) else None
+
     if not account or not account.is_active:
         return {
             "connected": bool(account and account.is_active),
@@ -369,6 +372,9 @@ def get_gmail_status(
             "completedAnalysisCount": completed_analysis_count,
             "syncStatus": account.sync_status if account else "idle",
             "lastSyncTime": account.last_sync_time.isoformat() if (account and account.last_sync_time) else None,
+            "nextSyncTime": next_sync_time,
+            "pollingIntervalSeconds": poll_interval,
+            "errorMessage": account.error_message if account else None,
             "copyOnlyMode": True
         }
 
@@ -389,6 +395,9 @@ def get_gmail_status(
         "completedAnalysisCount": completed_analysis_count,
         "syncStatus": account.sync_status,
         "lastSyncTime": account.last_sync_time.isoformat() if account.last_sync_time else None,
+        "nextSyncTime": next_sync_time,
+        "pollingIntervalSeconds": poll_interval,
+        "errorMessage": account.error_message,
         "copyOnlyMode": True
     }
 

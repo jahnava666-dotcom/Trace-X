@@ -3,9 +3,14 @@ import { EmailInvestigationCase } from '../types/forensics';
 
 export interface DashboardStats {
   analyzedCount: number;
+  mailboxCount?: number;
+  manualUploadsCount?: number;
   threatsCount: number;
   highRiskCount: number;
   criticalCount: number;
+  suspiciousCount?: number;
+  likelySafeCount?: number;
+  lastSyncTime?: string | null;
   isRealtimeLive: boolean;
 }
 
@@ -19,9 +24,14 @@ export async function fetchDashboardStats(): Promise<DashboardStats> {
       const data = await res.json();
       return {
         analyzedCount: Number(data.analyzedCount ?? 0),
+        mailboxCount: data.mailboxCount !== undefined ? Number(data.mailboxCount) : undefined,
+        manualUploadsCount: data.manualUploadsCount !== undefined ? Number(data.manualUploadsCount) : undefined,
         threatsCount: Number(data.threatsCount ?? 0),
         highRiskCount: Number(data.highRiskCount ?? 0),
         criticalCount: Number(data.criticalCount ?? 0),
+        suspiciousCount: data.suspiciousCount !== undefined ? Number(data.suspiciousCount) : undefined,
+        likelySafeCount: data.likelySafeCount !== undefined ? Number(data.likelySafeCount) : undefined,
+        lastSyncTime: data.lastSyncTime ?? null,
         isRealtimeLive: Boolean(data.isRealtimeLive ?? true)
       };
     }

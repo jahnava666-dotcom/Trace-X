@@ -80,9 +80,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {/* 4 Summary Cards */}
       <StatCards
         analyzedCount={dynamicAnalyzed}
+        mailboxCount={stats?.mailboxCount}
+        manualUploadsCount={stats?.manualUploadsCount}
         threatsCount={dynamicThreats}
         highRiskCount={dynamicHigh}
         criticalCount={dynamicCritical}
+        suspiciousCount={stats?.suspiciousCount}
         isRealtimeLive={stats?.isRealtimeLive ?? !isDemoFallback}
         onCardClick={onFilterStatCard}
       />

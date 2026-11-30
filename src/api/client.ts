@@ -59,11 +59,14 @@ export const apiClient = {
   // GET /api/cases/stats
   getDashboardStats: async (): Promise<{
     analyzedCount: number;
+    mailboxCount?: number;
+    manualUploadsCount?: number;
     threatsCount: number;
     highRiskCount: number;
     criticalCount: number;
     likelySafeCount: number;
     suspiciousCount: number;
+    lastSyncTime?: string | null;
     isRealtimeLive: boolean;
   }> => {
     try {

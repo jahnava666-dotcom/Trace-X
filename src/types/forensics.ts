@@ -352,6 +352,7 @@ export interface EmailInvestigationCase {
   summary: string;
   status: 'Open' | 'Under Review' | 'Mitigated' | 'Closed';
   assignedAnalyst: string;
+  source?: 'gmail' | 'direct_upload';
   auth: {
     spf: EmailAuthResult;
     dkim: EmailAuthResult;
@@ -536,8 +537,11 @@ export interface GmailStatusResponse {
   pendingAnalysisCount?: number;
   failedAnalysisCount?: number;
   completedAnalysisCount?: number;
-  syncStatus: 'idle' | 'syncing' | 'paused' | 'error';
+  syncStatus: 'idle' | 'syncing' | 'paused' | 'error' | 'auth_expired';
   lastSyncTime: string | null;
+  nextSyncTime?: string | null;
+  pollingIntervalSeconds?: number;
+  errorMessage?: string | null;
   copyOnlyMode: boolean;
 }
 

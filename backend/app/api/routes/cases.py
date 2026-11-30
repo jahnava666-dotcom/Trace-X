@@ -22,14 +22,24 @@ def get_dashboard_statistics(
     Returns real counts; handles empty databases without artificial padding.
     """
     total_cases = db.query(CaseModel).count()
+    from ...models.gmail import GmailSyncedMessageModel, GmailAccountModel
+    mailbox_count = db.query(GmailSyncedMessageModel).count()
+    manual_uploads_count = max(0, total_cases - mailbox_count)
+
+    active_acc = db.query(GmailAccountModel).filter(GmailAccountModel.is_active == True).first()
+    last_sync_iso = active_acc.last_sync_time.isoformat() if (active_acc and active_acc.last_sync_time) else None
+
     if total_cases == 0:
         return {
             "analyzedCount": 0,
+            "mailboxCount": 0,
+            "manualUploadsCount": 0,
             "threatsCount": 0,
             "highRiskCount": 0,
             "criticalCount": 0,
             "likelySafeCount": 0,
             "suspiciousCount": 0,
+            "lastSyncTime": last_sync_iso,
             "isRealtimeLive": True
         }
 
@@ -41,11 +51,14 @@ def get_dashboard_statistics(
 
     return {
         "analyzedCount": total_cases,
+        "mailboxCount": mailbox_count,
+        "manualUploadsCount": manual_uploads_count,
         "threatsCount": threats_count,
         "highRiskCount": high_risk_count,
         "criticalCount": critical_count,
         "likelySafeCount": likely_safe_count,
         "suspiciousCount": suspicious_count,
+        "lastSyncTime": last_sync_iso,
         "isRealtimeLive": True
     }
 

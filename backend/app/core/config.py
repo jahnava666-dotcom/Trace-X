@@ -109,7 +109,7 @@ class Settings:
 
     # SQLite Durability Mode: NORMAL (default for WAL) or FULL (high durability for critical forensic writes)
     SQLITE_SYNCHRONOUS: str = os.getenv("SQLITE_SYNCHRONOUS", "NORMAL").upper()
-    GMAIL_AUTO_SYNC_INTERVAL_SECONDS: int = int(os.getenv("GMAIL_AUTO_SYNC_INTERVAL_SECONDS", "60"))
+    GMAIL_AUTO_SYNC_INTERVAL_SECONDS: int = int(os.getenv("GMAIL_AUTO_SYNC_INTERVAL_SECONDS", "30"))
     GMAIL_DEFAULT_SYNC_HOURS: int = int(os.getenv("GMAIL_DEFAULT_SYNC_HOURS", "48"))
 
     # SMTP Notification Delivery Service (TLS-enabled email dispatch)

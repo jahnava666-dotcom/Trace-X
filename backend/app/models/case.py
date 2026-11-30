@@ -68,6 +68,7 @@ class CaseModel(Base):
             "summary": self.summary,
             "status": self.status,
             "assignedAnalyst": self.assigned_analyst,
+            "source": "gmail" if self.assigned_analyst == "TRACE-X Automated Gmail Classifier" else "direct_upload",
             "auth": self.auth or {},
             "signals": self.signals or [],
             "infrastructureHops": hops,

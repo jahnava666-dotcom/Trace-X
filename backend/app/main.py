@@ -31,7 +31,7 @@ async def lifespan(app: FastAPI):
     # Launch background periodic Gmail polling daemon (auto-sync for connected mailboxes)
     import asyncio
     from .services.gmail_service import GmailService
-    polling_interval = getattr(settings, "GMAIL_AUTO_SYNC_INTERVAL_SECONDS", 60)
+    polling_interval = getattr(settings, "GMAIL_AUTO_SYNC_INTERVAL_SECONDS", 30)
     daemon_task = asyncio.create_task(
         GmailService.run_periodic_background_sync(interval_seconds=polling_interval)
     )

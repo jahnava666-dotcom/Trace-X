@@ -5,18 +5,24 @@ export type StatCardFilter = 'All' | 'Threats' | 'High Risk' | 'Critical';
 
 interface StatCardsProps {
   analyzedCount?: number;
+  mailboxCount?: number;
+  manualUploadsCount?: number;
   threatsCount?: number;
   highRiskCount?: number;
   criticalCount?: number;
+  suspiciousCount?: number;
   isRealtimeLive?: boolean;
   onCardClick?: (filter: StatCardFilter) => void;
 }
 
 export const StatCards: React.FC<StatCardsProps> = ({
   analyzedCount = 0,
+  mailboxCount,
+  manualUploadsCount,
   threatsCount = 0,
   highRiskCount = 0,
   criticalCount = 0,
+  suspiciousCount,
   isRealtimeLive = false,
   onCardClick
 }) => {
@@ -37,7 +43,9 @@ export const StatCards: React.FC<StatCardsProps> = ({
       title: 'Emails Analyzed',
       filter: 'All',
       value: analyzedCount,
-      subtext: isRealtimeLive ? 'Live database records' : 'Archived forensic cases',
+      subtext: mailboxCount !== undefined
+        ? `${mailboxCount} Mailbox • ${manualUploadsCount ?? 0} Direct Uploads`
+        : (isRealtimeLive ? 'Live database records' : 'Archived forensic cases'),
       trend: analyzedCount > 0 ? 'up' : 'down',
       icon: Mail,
       iconBg: 'bg-blue-50 text-blue-600 border-blue-200',
@@ -48,7 +56,9 @@ export const StatCards: React.FC<StatCardsProps> = ({
       title: 'Threats Detected',
       filter: 'Threats',
       value: threatsCount,
-      subtext: `${detectionRate}% detection rate`,
+      subtext: suspiciousCount !== undefined
+        ? `${detectionRate}% rate • ${suspiciousCount} in review`
+        : `${detectionRate}% detection rate`,
       trend: threatsCount > 0 ? 'up' : 'down',
       icon: ShieldAlert,
       iconBg: 'bg-amber-50 text-amber-600 border-amber-200',

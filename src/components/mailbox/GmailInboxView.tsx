@@ -113,6 +113,12 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
   useEffect(() => {
     fetchStatus();
     fetchMessages();
+    // Real-time automatic polling (every 12 seconds) to immediately reflect background-synced messages
+    const pollInterval = setInterval(() => {
+      fetchStatus();
+      fetchMessages();
+    }, 12000);
+    return () => clearInterval(pollInterval);
   }, [fetchStatus, fetchMessages]);
 
   // Folder-specific email counts:
@@ -336,6 +342,27 @@ export const GmailInboxView: React.FC<GmailInboxViewProps> = ({ onOpenInvestigat
                 <div className="px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs">
                   <span className="text-slate-500 block text-[10px] uppercase font-bold">Connected Inbox</span>
                   <span className="font-mono font-bold text-slate-800">{status.account.email}</span>
+                </div>
+
+                <div className="px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+                  <span className="text-slate-500 block text-[10px] uppercase font-bold">Auto-Sync Daemon</span>
+                  <div className="flex items-center gap-1.5 font-bold text-xs mt-0.5">
+                    {status.syncStatus === 'syncing' || isSyncing ? (
+                      <span className="text-blue-600 flex items-center gap-1 font-mono">
+                        <RefreshCw className="w-3 h-3 animate-spin" />
+                        Syncing...
+                      </span>
+                    ) : status.syncStatus === 'paused' ? (
+                      <span className="text-amber-600 font-mono">Paused</span>
+                    ) : status.syncStatus === 'auth_expired' ? (
+                      <span className="text-rose-600 font-mono">Auth Expired</span>
+                    ) : (
+                      <span className="text-emerald-600 flex items-center gap-1 font-mono">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                        Active (30s Polling)
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <button

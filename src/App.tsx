@@ -124,6 +124,11 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     loadData();
+    // Real-time operational polling interval (15s) for live telemetry synchronization
+    const pollTimer = setInterval(() => {
+      loadData();
+    }, 15000);
+    return () => clearInterval(pollTimer);
   }, [user, loadData]);
 
   // Real-time Supabase listeners
