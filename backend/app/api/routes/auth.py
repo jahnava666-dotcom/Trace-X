@@ -28,6 +28,7 @@ from ...models.auth import (
     UserAccountModel,
 )
 from ...models.settings import UserSettingsModel
+from ...services.in_app_notification_service import InAppNotificationService
 from ...services.notification_service import NotificationService, validate_email_address
 
 router = APIRouter(prefix="/auth", tags=["Authentication & Password Recovery"])
@@ -261,6 +262,19 @@ def register_account(
     )
     db.commit()
 
+    try:
+        InAppNotificationService.notify_security_event(
+            db=db,
+            user_id=account.user_id,
+            title="Analyst Account Registered",
+            description=f"Your TRACE-X analyst account ({account.email}) was created and secured.",
+            event_key=f"register:{account.user_id}:{now.strftime('%Y%m%d%H%M%S%f')}",
+            severity="success",
+            is_critical=False,
+        )
+    except Exception:
+        pass
+
     return {
         "success": True,
         "accessToken": token,
@@ -327,6 +341,18 @@ def login_account(
                 )
             )
             db.commit()
+            try:
+                InAppNotificationService.notify_security_event(
+                    db=db,
+                    user_id=account.user_id,
+                    title="Account Temporarily Locked",
+                    description="Your analyst account was locked for 15 minutes after 5 failed login attempts.",
+                    event_key=f"login_lockout:{account.user_id}:{int(now.timestamp())}",
+                    severity="critical",
+                    is_critical=True,
+                )
+            except Exception:
+                pass
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail="Too many failed login attempts. Account locked for 15 minutes.",
@@ -372,6 +398,19 @@ def login_account(
         )
     )
     db.commit()
+
+    try:
+        InAppNotificationService.notify_security_event(
+            db=db,
+            user_id=account.user_id,
+            title="New Workspace Login",
+            description=f"Authenticated session started for {account.email}.",
+            event_key=f"login:{account.user_id}:{now.strftime('%Y%m%d%H%M%S%f')}",
+            severity="info",
+            is_critical=False,
+        )
+    except Exception:
+        pass
 
     return {
         "success": True,
@@ -841,6 +880,19 @@ def confirm_password_reset_public(
         )
     )
     db.commit()
+
+    try:
+        InAppNotificationService.notify_security_event(
+            db=db,
+            user_id=account.user_id,
+            title="Account Password Reset",
+            description="Your account password was reset via recovery link and prior sessions were invalidated.",
+            event_key=f"pwd_reset:{account.user_id}:{now.strftime('%Y%m%d%H%M%S%f')}",
+            severity="info",
+            is_critical=False,
+        )
+    except Exception:
+        pass
 
     return {
         "success": True,

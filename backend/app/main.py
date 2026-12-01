@@ -17,6 +17,7 @@ from .api.routes import (
     ai_assistant,
     chat,
     gmail,
+    notifications,
     settings as settings_route
 )
 
@@ -98,6 +99,7 @@ app.include_router(reports.router, prefix=settings.API_V1_PREFIX)
 app.include_router(ai_assistant.router, prefix=settings.API_V1_PREFIX)
 app.include_router(chat.router, prefix=settings.API_V1_PREFIX)
 app.include_router(gmail.router, prefix=settings.API_V1_PREFIX)
+app.include_router(notifications.router, prefix=settings.API_V1_PREFIX)
 app.include_router(settings_route.router, prefix=settings.API_V1_PREFIX)
 
 @app.get("/")

@@ -9,8 +9,10 @@ import {
   Loader2,
   AlertTriangle,
   ShieldCheck,
-  Send,
-  Info,
+  ShieldAlert,
+  Mail,
+  Archive,
+  RefreshCw,
   Lock,
   Eye,
   EyeOff,
@@ -18,7 +20,11 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
-import { apiClient, SettingsProviders, DeliveryStatus } from '../../api/client';
+import {
+  apiClient,
+  InAppNotificationPreferences,
+  triggerNotificationRefresh
+} from '../../api/client';
 
 export const SettingsView: React.FC = () => {
   const { user, profile, updateProfileName } = useAuth();
@@ -29,29 +35,16 @@ export const SettingsView: React.FC = () => {
   const [email, setEmail] = useState(user?.email || 'analyst@tracex-soc.internal');
   const [role, setRole] = useState(profile?.role || 'SOC Analyst Tier 2');
 
-  const [emailAlerts, setEmailAlerts] = useState(() => {
-    return localStorage.getItem('tracex_pref_email_alerts') !== 'false';
-  });
-  const [criticalAlerts, setCriticalAlerts] = useState(() => {
-    return localStorage.getItem('tracex_pref_critical_alerts') !== 'false';
-  });
+  const [notifPrefs, setNotifPrefs] = useState<InAppNotificationPreferences>(() => ({
+    newEmail: localStorage.getItem('tracex_pref_notif_new_email') !== 'false',
+    criticalThreat: localStorage.getItem('tracex_pref_notif_critical') !== 'false',
+    highRisk: localStorage.getItem('tracex_pref_notif_high_risk') !== 'false',
+    evidence: localStorage.getItem('tracex_pref_notif_evidence') !== 'false',
+    systemSync: localStorage.getItem('tracex_pref_notif_system_sync') !== 'false'
+  }));
   const [autoArchiveEvidence, setAutoArchiveEvidence] = useState(() => {
     return localStorage.getItem('tracex_pref_auto_archive') !== 'false';
   });
-
-  const [providers, setProviders] = useState<SettingsProviders>({
-    emailAlerts: 'NOT_CONFIGURED',
-    criticalAlerts: 'NOT_CONFIGURED',
-    passwordReset: 'NOT_CONFIGURED'
-  });
-
-  const [deliveryStatus, setDeliveryStatus] = useState<DeliveryStatus | null>(null);
-  const [sendingTest, setSendingTest] = useState(false);
-  const [testResult, setTestResult] = useState<{
-    status: 'idle' | 'SUCCESS' | 'NOT_CONFIGURED' | 'DELIVERY_ERROR';
-    message: string;
-    recipient?: string;
-  }>({ status: 'idle', message: '' });
 
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -105,15 +98,10 @@ export const SettingsView: React.FC = () => {
       if (s.fullName) setName(s.fullName);
       if (s.email) setEmail(s.email);
       if (s.role) setRole(s.role);
-      setEmailAlerts(s.emailAlerts);
-      setCriticalAlerts(s.criticalAlerts);
       setAutoArchiveEvidence(s.autoArchiveEvidence);
 
-      if (res.providers) {
-        setProviders(res.providers);
-      }
-      if (res.deliveryStatus) {
-        setDeliveryStatus(res.deliveryStatus);
+      if (res.notificationPreferences) {
+        setNotifPrefs(res.notificationPreferences);
       }
     });
 
@@ -240,8 +228,7 @@ export const SettingsView: React.FC = () => {
     try {
       const res = await apiClient.updateSettings({
         fullName: trimmedName,
-        emailAlerts,
-        criticalAlerts,
+        notificationPreferences: notifPrefs,
         theme,
         autoArchiveEvidence
       });
@@ -256,23 +243,24 @@ export const SettingsView: React.FC = () => {
         try {
           await updateProfileName(trimmedName);
         } catch {
-          // Non-blocking if Supabase auth is disconnected
+          // Non-blocking
         }
       }
 
       localStorage.setItem('tracex_analyst_name', trimmedName);
-      localStorage.setItem('tracex_pref_email_alerts', String(emailAlerts));
-      localStorage.setItem('tracex_pref_critical_alerts', String(criticalAlerts));
+      localStorage.setItem('tracex_pref_notif_new_email', String(notifPrefs.newEmail));
+      localStorage.setItem('tracex_pref_notif_critical', String(notifPrefs.criticalThreat));
+      localStorage.setItem('tracex_pref_notif_high_risk', String(notifPrefs.highRisk));
+      localStorage.setItem('tracex_pref_notif_evidence', String(notifPrefs.evidence));
+      localStorage.setItem('tracex_pref_notif_system_sync', String(notifPrefs.systemSync));
       localStorage.setItem('tracex_pref_theme', theme);
       localStorage.setItem('tracex_pref_dark_mode', String(isDark));
       localStorage.setItem('tracex_pref_auto_archive', String(autoArchiveEvidence));
 
-      if (res.providers) {
-        setProviders(res.providers);
+      if (res.notificationPreferences) {
+        setNotifPrefs(res.notificationPreferences);
       }
-      if (res.deliveryStatus) {
-        setDeliveryStatus(res.deliveryStatus);
-      }
+      triggerNotificationRefresh();
 
       setSaved(true);
       setTimeout(() => setSaved(false), 2500);
@@ -309,63 +297,6 @@ export const SettingsView: React.FC = () => {
     } finally {
       setResettingPw(false);
     }
-  };
-
-  const handleSendTestNotification = async () => {
-    setSendingTest(true);
-    setTestResult({ status: 'idle', message: '' });
-
-    try {
-      const res = await apiClient.sendTestNotification(email);
-      setTestResult({
-        status: res.status,
-        message: res.message,
-        recipient: res.recipient
-      });
-
-      // Refresh settings & delivery statuses from backend
-      const latest = await apiClient.getSettings();
-      if (latest) {
-        if (latest.providers) setProviders(latest.providers);
-        if (latest.deliveryStatus) setDeliveryStatus(latest.deliveryStatus);
-      }
-    } catch (err) {
-      setTestResult({
-        status: 'DELIVERY_ERROR',
-        message: err instanceof Error ? err.message : 'Failed to dispatch test notification'
-      });
-    } finally {
-      setSendingTest(false);
-    }
-  };
-
-  const getNotificationBadge = (
-    providerStatus: 'CONFIGURED' | 'NOT_CONFIGURED',
-    enabled: boolean,
-    delStatus?: string
-  ) => {
-    if (providerStatus === 'NOT_CONFIGURED') {
-      return {
-        label: 'NOT CONFIGURED',
-        badgeClass: 'bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
-      };
-    }
-    if (delStatus === 'DELIVERY ERROR') {
-      return {
-        label: 'DELIVERY ERROR',
-        badgeClass: 'bg-rose-100 text-rose-800 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
-      };
-    }
-    if (enabled) {
-      return {
-        label: 'ENABLED',
-        badgeClass: 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
-      };
-    }
-    return {
-      label: 'DISABLED',
-      badgeClass: 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
-    };
   };
 
   return (
@@ -710,190 +641,108 @@ export const SettingsView: React.FC = () => {
         )}
       </div>
 
-      {/* Notifications Section */}
+      {/* In-App Notifications Section */}
       <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3 dark:border-slate-800">
           <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
-            <Bell className="w-4 h-4 text-amber-500" />
-            <span>Notification Alerts</span>
+            <Bell className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+            <span>In-App Notification Preferences</span>
           </div>
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleSendTestNotification}
-              disabled={sendingTest}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 transition-colors cursor-pointer disabled:opacity-60 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800"
-            >
-              {sendingTest ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Send className="w-3.5 h-3.5" />
-              )}
-              <span>{sendingTest ? 'Dispatching...' : 'Send Test Notification'}</span>
-            </button>
-
-            {providers.emailAlerts === 'NOT_CONFIGURED' ? (
-              <span className="text-[10px] font-mono font-bold bg-amber-100 text-amber-800 px-2 py-0.5 rounded border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800">
-                PROVIDER UNCONFIGURED
-              </span>
-            ) : (
-              <span className="text-[10px] font-mono font-bold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800">
-                SMTP CONFIGURED
-              </span>
-            )}
-          </div>
+          <span className="text-[10px] font-mono font-bold bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 w-fit">
+            IN-APP STREAM ACTIVE
+          </span>
         </div>
 
-        {/* Provider Configuration Guidance Banner */}
-        {providers.emailAlerts === 'NOT_CONFIGURED' ? (
-          <div className="p-3.5 rounded-xl border border-amber-200 bg-amber-50/70 text-amber-900 text-xs dark:bg-amber-950/20 dark:border-amber-800/60 dark:text-amber-200 space-y-1.5">
-            <div className="flex items-start gap-2">
-              <Info className="w-4 h-4 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
-              <div className="space-y-1">
-                <div className="font-bold">Real Email Alerts Require SMTP Configuration</div>
-                <div className="text-[11px] leading-relaxed">
-                  Notification preferences are actively tracked, but physical email delivery requires SMTP server credentials.
-                  Configure the following variables in <code className="font-mono bg-amber-100 px-1 py-0.5 rounded text-[10px] dark:bg-amber-900/40">backend/.env</code>:
-                </div>
-                <div className="font-mono text-[10px] text-amber-800 dark:text-amber-300 grid grid-cols-2 sm:grid-cols-3 gap-1 pt-1">
-                  <span>• SMTP_HOST</span>
-                  <span>• SMTP_PORT (587/465)</span>
-                  <span>• SMTP_USERNAME</span>
-                  <span>• SMTP_PASSWORD</span>
-                  <span>• SMTP_FROM_EMAIL</span>
-                  <span>• SMTP_USE_TLS (true)</span>
-                </div>
-                <div className="text-[10px] text-amber-700 dark:text-amber-400/80 pt-1">
-                  * Credentials remain protected on the server and are never transmitted to the browser or logged.
-                </div>
-              </div>
-            </div>
-          </div>
-        ) : (
-          <div className="p-3 rounded-xl border border-emerald-200 bg-emerald-50/70 text-emerald-900 text-xs dark:bg-emerald-950/20 dark:border-emerald-800/60 dark:text-emerald-200 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span className="font-semibold">SMTP Provider Connected & Ready</span>
-              {providers.smtpHost && (
-                <span className="font-mono text-[10px] bg-emerald-100 dark:bg-emerald-900/50 px-1.5 py-0.5 rounded text-emerald-800 dark:text-emerald-300">
-                  {providers.smtpHost}:{providers.smtpPort} {providers.useTls ? '(TLS)' : ''}
-                </span>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Test Notification Feedback Banner */}
-        {testResult.status !== 'idle' && (
-          <div
-            className={`p-3 rounded-xl border text-xs flex items-start gap-2.5 animate-in fade-in ${
-              testResult.status === 'SUCCESS'
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-900 dark:bg-emerald-950/30 dark:border-emerald-800 dark:text-emerald-300'
-                : testResult.status === 'NOT_CONFIGURED'
-                ? 'bg-amber-50 border-amber-200 text-amber-900 dark:bg-amber-950/30 dark:border-amber-800 dark:text-amber-300'
-                : 'bg-rose-50 border-rose-200 text-rose-900 dark:bg-rose-950/30 dark:border-rose-800 dark:text-rose-300'
-            }`}
-          >
-            {testResult.status === 'SUCCESS' ? (
-              <ShieldCheck className="w-4 h-4 text-emerald-600 mt-0.5 shrink-0" />
-            ) : testResult.status === 'NOT_CONFIGURED' ? (
-              <Info className="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
-            ) : (
-              <AlertTriangle className="w-4 h-4 text-rose-600 mt-0.5 shrink-0" />
-            )}
-            <div className="space-y-0.5">
-              <div className="font-bold">
-                {testResult.status === 'SUCCESS'
-                  ? 'SMTP Delivery Accepted'
-                  : testResult.status === 'NOT_CONFIGURED'
-                  ? 'Delivery Provider Unconfigured'
-                  : 'SMTP Delivery Failure'}
-              </div>
-              <div className="text-[11px] leading-relaxed">{testResult.message}</div>
-              {testResult.recipient && (
-                <div className="text-[10px] font-mono text-slate-500 mt-1">Recipient: {testResult.recipient}</div>
-              )}
-            </div>
-          </div>
-        )}
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          Control which real-time security and forensic events appear inside the TRACE-X Notification Bell and Notification Center. Alerts persist per analyst without external email or SMTP dependencies.
+        </p>
 
         <div className="space-y-3 text-xs">
-          {/* Email Alerts Item */}
-          {(() => {
-            const badge = getNotificationBadge(providers.emailAlerts, emailAlerts, deliveryStatus?.emailAlerts);
+          {(
+            [
+              {
+                key: 'newEmail',
+                label: 'New Email Notifications',
+                desc: 'Notify in-app when genuine Gmail messages are synchronized and analyzed.',
+                icon: <Mail className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+              },
+              {
+                key: 'criticalThreat',
+                label: 'Critical Threat Notifications',
+                desc: 'Immediately flag critical phishing or malware threats (risk score > 80/100).',
+                icon: <ShieldAlert className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+              },
+              {
+                key: 'highRisk',
+                label: 'High-Risk Investigation Notifications',
+                desc: 'Alert on high-risk emails requiring review and investigation status changes.',
+                icon: <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              },
+              {
+                key: 'evidence',
+                label: 'Evidence Vault Notifications',
+                desc: 'Notify when new forensic evidence is deposited or SHA-256 integrity checks fail.',
+                icon: <Archive className="w-4 h-4 text-purple-600 dark:text-purple-400 shrink-0" />
+              },
+              {
+                key: 'systemSync',
+                label: 'System & Synchronization Notifications',
+                desc: 'Alert on Gmail sync failures/recoveries and account authentication events.',
+                icon: <RefreshCw className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              }
+            ] as const
+          ).map((item) => {
+            const enabled = notifPrefs[item.key];
             return (
-              <div className="flex items-center justify-between p-3.5 rounded-xl bg-slate-50 border border-slate-100 dark:bg-slate-800/50 dark:border-slate-800">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold text-slate-800 dark:text-slate-200">Email Alerts</span>
-                    <span className={`text-[9px] font-mono font-bold px-2 py-0.5 rounded border ${badge.badgeClass}`}>
-                      {badge.label}
-                    </span>
-                  </div>
-                  <div className="text-slate-500 dark:text-slate-400 text-[11px]">
-                    Receive digest notifications when new email files are triaged.
-                  </div>
-                  {deliveryStatus?.emailAlerts === 'DELIVERY ERROR' && deliveryStatus?.digestLastError && (
-                    <div className="text-[10px] text-rose-600 font-mono mt-0.5">
-                      Last error: {deliveryStatus.digestLastError}
+              <div
+                key={item.key}
+                className="flex items-center justify-between p-3.5 rounded-xl bg-slate-50 border border-slate-100 dark:bg-slate-800/50 dark:border-slate-800 gap-3"
+              >
+                <div className="flex items-start gap-3">
+                  <div className="mt-0.5">{item.icon}</div>
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-slate-800 dark:text-slate-200">
+                        {item.label}
+                      </span>
+                      <span
+                        className={`text-[9px] font-mono font-bold px-2 py-0.5 rounded border ${
+                          enabled
+                            ? 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                            : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
+                        }`}
+                      >
+                        {enabled ? 'ENABLED' : 'MUTED'}
+                      </span>
                     </div>
-                  )}
+                    <div className="text-slate-500 dark:text-slate-400 text-[11px]">
+                      {item.desc}
+                    </div>
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setEmailAlerts(!emailAlerts)}
-                  className={`w-11 h-6 flex items-center rounded-full p-1 transition-colors cursor-pointer shrink-0 ${
-                    emailAlerts ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
-                  }`}
-                >
-                  <div
-                    className={`bg-white w-4 h-4 rounded-full shadow-md transform transition-transform ${
-                      emailAlerts ? 'translate-x-5' : 'translate-x-0'
-                    }`}
-                  />
-                </button>
-              </div>
-            );
-          })()}
 
-          {/* Critical Threat Alerts Item */}
-          {(() => {
-            const badge = getNotificationBadge(providers.criticalAlerts, criticalAlerts, deliveryStatus?.criticalAlerts);
-            return (
-              <div className="flex items-center justify-between p-3.5 rounded-xl bg-slate-50 border border-slate-100 dark:bg-slate-800/50 dark:border-slate-800">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold text-slate-800 dark:text-slate-200">Critical Threat Alerts</span>
-                    <span className={`text-[9px] font-mono font-bold px-2 py-0.5 rounded border ${badge.badgeClass}`}>
-                      {badge.label}
-                    </span>
-                  </div>
-                  <div className="text-slate-500 dark:text-slate-400 text-[11px]">
-                    Immediately page on-duty SOC analyst when risk score exceeds 80/100.
-                  </div>
-                  {deliveryStatus?.criticalAlerts === 'DELIVERY ERROR' && deliveryStatus?.criticalLastError && (
-                    <div className="text-[10px] text-rose-600 font-mono mt-0.5">
-                      Last error: {deliveryStatus.criticalLastError}
-                    </div>
-                  )}
-                </div>
                 <button
                   type="button"
-                  onClick={() => setCriticalAlerts(!criticalAlerts)}
+                  role="switch"
+                  aria-checked={enabled}
+                  aria-label={item.label}
+                  onClick={() =>
+                    setNotifPrefs((prev) => ({ ...prev, [item.key]: !prev[item.key] }))
+                  }
                   className={`w-11 h-6 flex items-center rounded-full p-1 transition-colors cursor-pointer shrink-0 ${
-                    criticalAlerts ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
+                    enabled ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
                   }`}
                 >
                   <div
                     className={`bg-white w-4 h-4 rounded-full shadow-md transform transition-transform ${
-                      criticalAlerts ? 'translate-x-5' : 'translate-x-0'
+                      enabled ? 'translate-x-5' : 'translate-x-0'
                     }`}
                   />
                 </button>
               </div>
             );
-          })()}
+          })}
         </div>
       </div>
 

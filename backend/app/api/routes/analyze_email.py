@@ -12,7 +12,7 @@ from ...models.case import CaseModel
 from ...models.audit import AuditLogModel
 from ...models.threat_intel import ThreatIndicatorModel
 from ...models.settings import UserSettingsModel
-from ...services.notification_service import NotificationService
+from ...services.in_app_notification_service import InAppNotificationService
 from .gmail import get_current_user_id
 
 router = APIRouter(tags=["Email Analysis"])
@@ -116,7 +116,11 @@ async def analyze_email_endpoint(
             verdict=case_dict["verdict"],
             summary=case_dict["summary"],
             status=case_dict["status"],
-            assigned_analyst=case_dict["assignedAnalyst"],
+            assigned_analyst=(
+                current_user_id
+                if (current_user_id and current_user_id != "analyst-default")
+                else case_dict["assignedAnalyst"]
+            ),
             auth=case_dict["auth"],
             signals=case_dict["signals"],
             infrastructure_hops=case_dict["infrastructureHops"],
@@ -155,6 +159,14 @@ async def analyze_email_endpoint(
             case_dict["autoArchived"] = True
             case_dict["evidenceId"] = ev_record.id
             case_dict["evidenceArchiveStatus"] = f"Archived in TRACE-X Evidence Vault (ID: {ev_record.id})"
+            try:
+                InAppNotificationService.notify_evidence_deposited(
+                    db=db,
+                    user_id=current_user_id,
+                    evidence_item=ev_record,
+                )
+            except Exception as ev_notif_err:
+                print(f"[TRACE-X In-App Evidence Notification Warning] {ev_notif_err}")
         except Exception as e:
             print(f"[TRACE-X] Non-fatal evidence vault write warning: {e}")
             case_dict["evidenceArchiveStatus"] = f"Archive skipped: {str(e)}"
@@ -205,16 +217,16 @@ async def analyze_email_endpoint(
     db.add(audit)
     db.commit()
 
-    # 8. Real-time Critical Threat Notification Trigger (Strictly risk_score > 80)
-    if case_dict.get("riskScore", 0) > 80:
-        try:
-            NotificationService.queue_critical_threat_alert(
-                db=db,
-                case_data=case_dict,
-                user_id=current_user_id
-            )
-        except Exception as alert_err:
-            print(f"[TRACE-X Notification Warning] Critical threat dispatch notice: {alert_err}")
+    # 8. Real-time In-App Threat Notification Trigger (Critical Threat & High-Risk Review)
+    try:
+        InAppNotificationService.notify_threat_detection(
+            db=db,
+            user_id=current_user_id,
+            case_dict=case_dict,
+            source="email_analysis"
+        )
+    except Exception as alert_err:
+        print(f"[TRACE-X In-App Notification Warning] Threat alert notice: {alert_err}")
 
     return case_dict
 

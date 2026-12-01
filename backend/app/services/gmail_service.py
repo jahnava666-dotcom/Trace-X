@@ -18,7 +18,7 @@ from ..models.case import CaseModel
 from ..models.audit import AuditLogModel
 from .email_parser import parse_and_analyze_email
 from .evidence_service import store_evidence_file
-from .notification_service import NotificationService
+from .in_app_notification_service import InAppNotificationService
 
 # Google OAuth Constants
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -308,6 +308,7 @@ class GmailService:
             }
 
         async with lock:
+            previous_sync_status = account.sync_status
             account.sync_status = "syncing"
             db.commit()
 
@@ -556,16 +557,30 @@ class GmailService:
                             imported += 1
                             imported_case_summaries.append(case_dict)
 
-                            # Real-time Critical Threat Notification Trigger (Strictly risk_score > 80)
-                            if case_dict.get("riskScore", 0) > 80:
-                                try:
-                                    NotificationService.queue_critical_threat_alert(
+                            # Real-time In-App Notifications (New Email + Threat Classification)
+                            try:
+                                target_users = InAppNotificationService.resolve_gmail_target_users(
+                                    db=db,
+                                    account_user_id=account.user_id,
+                                    account_email=account.email,
+                                )
+                                for uid in target_users:
+                                    InAppNotificationService.notify_gmail_new_email(
                                         db=db,
-                                        case_data=case_dict,
-                                        user_id=account.user_id
+                                        user_id=uid,
+                                        account_email=account.email,
+                                        gmail_msg_id=gmail_msg_id,
+                                        case_dict=case_dict,
+                                        synced_msg_id=synced_msg.id,
                                     )
-                                except Exception as alert_err:
-                                    print(f"[TRACE-X Gmail Sync Alert Warning] {alert_err}")
+                                    InAppNotificationService.notify_threat_detection(
+                                        db=db,
+                                        user_id=uid,
+                                        case_dict=case_dict,
+                                        source="gmail_sync",
+                                    )
+                            except Exception as alert_err:
+                                print(f"[TRACE-X Gmail In-App Alert Warning] {alert_err}")
                         except Exception as msg_err:
                             db.rollback()
                             warn = f"Failed processing message {gmail_msg_id}: {str(msg_err)}"
@@ -631,23 +646,24 @@ class GmailService:
 
                     db.commit()
 
-                    # Trigger Consolidated Email Digest Notification if newly triaged emails exist
-                    if imported > 0:
+                    # Emit recovery notification if sync previously failed or auth expired
+                    if previous_sync_status in ("error", "auth_expired"):
                         try:
-                            NotificationService.queue_batch_digest(
+                            target_users = InAppNotificationService.resolve_gmail_target_users(
                                 db=db,
-                                sync_stats={
-                                    "imported": imported,
-                                    "spam_count": spam_count,
-                                    "genuine_count": genuine_count,
-                                    "review_count": review_count
-                                },
-                                user_id=account.user_id,
-                                case_summaries=imported_case_summaries,
-                                sync_id=f"sync_{sync_log.id if hasattr(sync_log, 'id') else start_time.strftime('%Y%m%d%H%M%S')}"
+                                account_user_id=account.user_id,
+                                account_email=account.email,
                             )
-                        except Exception as digest_err:
-                            print(f"[TRACE-X Gmail Sync Digest Warning] {digest_err}")
+                            for uid in target_users:
+                                InAppNotificationService.notify_gmail_sync_recovered(
+                                    db=db,
+                                    user_id=uid,
+                                    account_id=account.id,
+                                    account_email=account.email,
+                                    sync_log_id=sync_log.id if hasattr(sync_log, "id") else start_time.strftime("%Y%m%d%H%M%S"),
+                                )
+                        except Exception as rec_err:
+                            print(f"[TRACE-X Gmail Recovery Notification Warning] {rec_err}")
 
                     # Calculate cumulative mailbox totals for this account
                     base_q = db.query(GmailSyncedMessageModel).filter(GmailSyncedMessageModel.account_id == account.id)
@@ -700,6 +716,23 @@ class GmailService:
                     completed_at=datetime.utcnow()
                 ))
                 db.commit()
+                try:
+                    target_users = InAppNotificationService.resolve_gmail_target_users(
+                        db=db,
+                        account_user_id=account.user_id,
+                        account_email=account.email,
+                    )
+                    for uid in target_users:
+                        InAppNotificationService.notify_gmail_sync_issue(
+                            db=db,
+                            user_id=uid,
+                            account_id=account.id,
+                            account_email=account.email,
+                            sync_status=account.sync_status,
+                            error_message=str(e),
+                        )
+                except Exception as notif_err:
+                    print(f"[TRACE-X Gmail Sync Error Notification Warning] {notif_err}")
                 print(f"[TRACE-X Gmail Sync Exception] {e}")
                 return {
                     "success": False,

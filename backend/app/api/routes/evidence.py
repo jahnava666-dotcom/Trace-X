@@ -22,6 +22,7 @@ from ...models.evidence import EvidenceModel
 from ...models.audit import AuditLogModel
 from ...models.case import CaseModel
 from ...schemas.forensics import VerificationResult
+from ...services.in_app_notification_service import InAppNotificationService
 from .gmail import get_current_user_id
 
 router = APIRouter(tags=["Digital Evidence Vault"])
@@ -164,6 +165,14 @@ async def upload_evidence(
             description=description,
             user_agent=user_agent
         )
+        try:
+            InAppNotificationService.notify_evidence_deposited(
+                db=db,
+                user_id=current_user_id,
+                evidence_item=evidence_item,
+            )
+        except Exception as notif_err:
+            print(f"[TRACE-X In-App Notification Warning] Evidence deposit notice: {notif_err}")
         return evidence_item.to_dict()
     except HTTPException:
         raise
@@ -186,6 +195,20 @@ def verify_evidence_by_id(
     Recalculates SHA-256 hash from physical disk bytes and logs verification event.
     """
     result = verify_evidence_hash(db=db, evidence_id=evidence_id, user_id=current_user_id)
+    if result.get("verified") is False or result.get("status") in ("TAMPERED", "MISSING_FILE", "CORRUPTED"):
+        try:
+            ev_rec = db.query(EvidenceModel).filter(EvidenceModel.id == evidence_id).first()
+            InAppNotificationService.notify_evidence_verification_failure(
+                db=db,
+                user_id=current_user_id,
+                evidence_id=evidence_id,
+                investigation_id=ev_rec.investigation_id if ev_rec else None,
+                status_label=str(result.get("status") or "VERIFICATION_FAILED"),
+                recalculated_hash=result.get("recalculatedHash"),
+                message=str(result.get("message") or "Evidence integrity verification failed."),
+            )
+        except Exception as notif_err:
+            print(f"[TRACE-X In-App Notification Warning] Evidence verify notice: {notif_err}")
     return result
 
 @router.post("/evidence/verify")
@@ -225,6 +248,21 @@ async def verify_evidence(
         raw_bytes=raw_bytes,
         user_id=current_user_id
     )
+    if result.get("verified") is False or result.get("status") in ("TAMPERED", "MISSING_FILE", "CORRUPTED"):
+        try:
+            ev_id_str = str(target_id or result.get("evidenceId") or "unknown")
+            ev_rec = db.query(EvidenceModel).filter(EvidenceModel.id == ev_id_str).first() if target_id else None
+            InAppNotificationService.notify_evidence_verification_failure(
+                db=db,
+                user_id=current_user_id,
+                evidence_id=ev_id_str,
+                investigation_id=ev_rec.investigation_id if ev_rec else None,
+                status_label=str(result.get("status") or "VERIFICATION_FAILED"),
+                recalculated_hash=result.get("recalculatedHash"),
+                message=str(result.get("message") or "Evidence integrity verification failed."),
+            )
+        except Exception as notif_err:
+            print(f"[TRACE-X In-App Notification Warning] Evidence verify notice: {notif_err}")
     return result
 
 @router.get("/evidence/{evidence_id}/download")

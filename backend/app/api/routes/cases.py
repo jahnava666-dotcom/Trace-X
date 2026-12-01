@@ -10,6 +10,8 @@ from ...models.case import CaseModel
 from ...models.evidence import EvidenceModel
 from ...models.audit import AuditLogModel
 from ...schemas.forensics import UpdateStatusRequest
+from ...services.in_app_notification_service import InAppNotificationService
+from .gmail import get_current_user_id
 
 router = APIRouter(tags=["Investigation Cases"])
 
@@ -147,61 +149,6 @@ def global_search(
         "totalMatches": len(results_cases) + len(evidence_dicts),
         "query": query_str
     }
-
-@router.get("/notifications")
-def get_system_notifications(
-    db: Session = Depends(get_db)
-):
-    """
-    Retrieve real application notifications derived from actual
-    investigation records and audit log events.
-    """
-    audit_logs = db.query(AuditLogModel).order_by(AuditLogModel.created_at.desc()).limit(15).all()
-    recent_cases = db.query(CaseModel).order_by(CaseModel.created_at.desc()).limit(10).all()
-
-    notifications = []
-    
-    # 1. Critical and High-Risk case alerts
-    for c in recent_cases:
-        if c.verdict in ("Critical Threat", "High Risk"):
-            urgent = (c.verdict == "Critical Threat")
-            notifications.append({
-                "id": f"notif-case-{c.case_id}",
-                "caseId": c.case_id,
-                "title": f"{c.verdict}: {c.case_id}",
-                "desc": f"{c.subject} (Score: {c.risk_score}/100) from {c.from_address}",
-                "time": c.date.split(",")[0] if "," in c.date else c.date,
-                "unread": True,
-                "urgent": urgent,
-                "type": "threat_alert"
-            })
-            
-    # 2. Audit log activity
-    for log in audit_logs:
-        action_title = {
-            "EMAIL_ANALYZED": "Email Analysis Completed",
-            "CASE_RECORDED": "Investigation Cataloged",
-            "CASE_STATUS_UPDATED": "Case Status Changed",
-            "CASE_DELETED": "Case Record Archived",
-            "EVIDENCE_STORED": "Evidence Secured in Vault"
-        }.get(log.action, f"System Event: {log.action}")
-        
-        meta = log.metadata_json or {}
-        desc = meta.get("subject") or meta.get("title") or f"Resource {log.resource_type} {log.resource_id or ''}".strip()
-        time_str = log.created_at.strftime("%b %d, %H:%M") if log.created_at else "Recently"
-        
-        notifications.append({
-            "id": f"notif-audit-{log.id}",
-            "caseId": log.resource_id if log.resource_type == "INVESTIGATION" else None,
-            "title": action_title,
-            "desc": desc,
-            "time": time_str,
-            "unread": False,
-            "urgent": False,
-            "type": "audit_event"
-        })
-
-    return notifications[:12]
 
 @router.get("/cases")
 def list_investigation_cases(
@@ -443,6 +390,7 @@ def get_investigation_case(
 def update_case_status(
     case_id: str,
     payload: UpdateStatusRequest,
+    current_user_id: str = Depends(get_current_user_id),
     db: Session = Depends(get_db)
 ):
     """Update investigation case status ('Open' | 'Under Review' | 'Mitigated' | 'Closed')."""
@@ -464,6 +412,7 @@ def update_case_status(
     case.status = payload.status
     
     audit = AuditLogModel(
+        user_id=current_user_id,
         action="CASE_STATUS_UPDATED",
         resource_type="INVESTIGATION",
         resource_id=case.case_id,
@@ -475,6 +424,19 @@ def update_case_status(
     db.add(audit)
     db.commit()
     db.refresh(case)
+
+    try:
+        InAppNotificationService.notify_investigation_status_changed(
+            db=db,
+            user_id=current_user_id,
+            case_id=case.case_id,
+            subject=case.subject,
+            old_status=old_status,
+            new_status=payload.status,
+        )
+    except Exception as notif_err:
+        print(f"[TRACE-X In-App Notification Warning] {notif_err}")
+
     return case.to_dict()
 
 @router.delete("/cases/{case_id}")

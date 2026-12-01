@@ -15,6 +15,7 @@ from .auth import (
 )
 from .settings import UserSettingsModel
 from .notification_outbox import NotificationOutboxModel
+from .notification import InAppNotificationModel, UserNotificationPreferencesModel
 
 __all__ = [
     "CaseModel",
@@ -33,5 +34,7 @@ __all__ = [
     "PasswordResetTokenModel",
     "PasswordResetRateLimitModel",
     "UserSettingsModel",
-    "NotificationOutboxModel"
+    "NotificationOutboxModel",
+    "InAppNotificationModel",
+    "UserNotificationPreferencesModel"
 ]

@@ -21,15 +21,26 @@ from ...models.gmail import GmailAccountModel
 from ...models.audit import AuditLogModel
 from ...models.auth import UserAccountModel, PasswordResetTokenModel, RevokedTokenModel
 from ...models.notification_outbox import NotificationOutboxModel
+from ...services.in_app_notification_service import InAppNotificationService
 from ...services.notification_service import NotificationService
 from .gmail import get_current_user_id
 
 router = APIRouter(prefix="/settings", tags=["Settings & Preferences"])
 
+
+class NotificationPreferencesPayload(BaseModel):
+    newEmail: Optional[bool] = Field(None, description="Enable in-app notifications for newly synchronized Gmail messages")
+    criticalThreat: Optional[bool] = Field(None, description="Enable critical threat detection alerts")
+    highRisk: Optional[bool] = Field(None, description="Enable high-risk email and investigation status notifications")
+    evidence: Optional[bool] = Field(None, description="Enable Evidence Vault deposit and integrity notifications")
+    systemSync: Optional[bool] = Field(None, description="Enable Gmail sync status and account security notifications")
+
+
 class UpdateSettingsRequest(BaseModel):
     fullName: Optional[str] = Field(None, description="Analyst full display name (2-100 characters)")
-    emailAlerts: Optional[bool] = Field(None, description="Enable digest notifications when new emails are triaged")
-    criticalAlerts: Optional[bool] = Field(None, description="Immediately notify on-duty SOC analyst when risk score > 80/100")
+    emailAlerts: Optional[bool] = Field(None, description="Legacy preference retained for compatibility")
+    criticalAlerts: Optional[bool] = Field(None, description="Legacy preference retained for compatibility")
+    notificationPreferences: Optional[NotificationPreferencesPayload] = Field(None, description="In-app notification category preferences")
     theme: Optional[str] = Field(None, description="Interface theme: 'light' | 'dark'")
     autoArchiveEvidence: Optional[bool] = Field(None, description="Automatic raw evidence capture and SHA-256 hash registration")
 
@@ -176,8 +187,10 @@ def get_user_settings(
     Enforces per-user settings isolation.
     """
     user_settings = _resolve_or_create_settings(db, current_user_id)
+    notif_prefs = InAppNotificationService.get_or_create_preferences(db, current_user_id)
     return {
         "settings": user_settings.to_dict(),
+        "notificationPreferences": notif_prefs.to_dict(),
         "providers": _get_provider_status(),
         "deliveryStatus": _get_delivery_status(db, current_user_id)
     }
@@ -213,7 +226,28 @@ def update_user_settings(
         user_settings.full_name = clean_name
         updated_fields.append("fullName")
 
-    # 2. Notification Alerts
+    # 2. In-App Notification Category Preferences
+    notif_prefs = InAppNotificationService.get_or_create_preferences(db, current_user_id)
+    if payload.notificationPreferences is not None:
+        np = payload.notificationPreferences
+        if np.newEmail is not None:
+            notif_prefs.new_email = bool(np.newEmail)
+            updated_fields.append("notificationPreferences.newEmail")
+        if np.criticalThreat is not None:
+            notif_prefs.critical_threat = bool(np.criticalThreat)
+            updated_fields.append("notificationPreferences.criticalThreat")
+        if np.highRisk is not None:
+            notif_prefs.high_risk = bool(np.highRisk)
+            updated_fields.append("notificationPreferences.highRisk")
+        if np.evidence is not None:
+            notif_prefs.evidence = bool(np.evidence)
+            updated_fields.append("notificationPreferences.evidence")
+        if np.systemSync is not None:
+            notif_prefs.system_sync = bool(np.systemSync)
+            updated_fields.append("notificationPreferences.systemSync")
+        notif_prefs.updated_at = datetime.utcnow()
+
+    # Legacy boolean preferences retained for backwards API compatibility
     if payload.emailAlerts is not None:
         user_settings.email_alerts = bool(payload.emailAlerts)
         updated_fields.append("emailAlerts")
@@ -259,10 +293,12 @@ def update_user_settings(
         db.add(audit)
         db.commit()
 
+    db.refresh(notif_prefs)
     return {
         "success": True,
         "message": "Preferences and profile updated successfully.",
         "settings": user_settings.to_dict(),
+        "notificationPreferences": notif_prefs.to_dict(),
         "providers": _get_provider_status(),
         "deliveryStatus": _get_delivery_status(db, current_user_id)
     }
@@ -436,6 +472,19 @@ def change_password_endpoint(
     )
     db.add(audit)
     db.commit()
+
+    try:
+        InAppNotificationService.notify_security_event(
+            db=db,
+            user_id=current_user_id,
+            title="Account Password Changed",
+            description="Your TRACE-X account password was updated from Settings.",
+            event_key=f"pwd_changed:{current_user_id}:{now.strftime('%Y%m%d%H%M%S%f')}",
+            severity="info",
+            is_critical=False,
+        )
+    except Exception:
+        pass
 
     return {
         "success": True,
@@ -657,6 +706,19 @@ def confirm_password_reset_endpoint(
     )
     db.add(audit)
     db.commit()
+
+    try:
+        InAppNotificationService.notify_security_event(
+            db=db,
+            user_id=token_rec.user_id,
+            title="Account Password Reset",
+            description="Your account password was reset and previous active sessions were invalidated.",
+            event_key=f"pwd_reset_settings:{token_rec.user_id}:{now.strftime('%Y%m%d%H%M%S%f')}",
+            severity="info",
+            is_critical=False,
+        )
+    except Exception:
+        pass
 
     return {
         "success": True,

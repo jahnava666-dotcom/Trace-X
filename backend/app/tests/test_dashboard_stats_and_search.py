@@ -140,10 +140,14 @@ class TestDashboardStatsAndSearch(unittest.TestCase):
         self.assertEqual(len(data["cases"]), 0)
 
     def test_notifications_endpoint(self):
-        """Test GET /api/notifications returns real alerts from cases and audit log."""
+        """Test GET /api/notifications returns persistent in-app notifications payload and counts."""
         response = self.client.get("/api/notifications")
         self.assertEqual(response.status_code, 200)
-        notifs = response.json()
+        payload = response.json()
+        self.assertIsInstance(payload, dict)
+        self.assertIn("notifications", payload)
+        self.assertIn("counts", payload)
+        notifs = payload["notifications"]
         self.assertIsInstance(notifs, list)
         if len(notifs) > 0:
             first = notifs[0]

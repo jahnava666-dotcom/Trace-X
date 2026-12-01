@@ -14,7 +14,7 @@ import { SettingsView } from './components/pages/SettingsView';
 import { GmailInboxView } from './components/mailbox/GmailInboxView';
 import { ResetPasswordView } from './components/auth/ResetPasswordView';
 import { EmailInvestigationCase } from './types/forensics';
-import { apiClient } from './api/client';
+import { apiClient, AppNotification, triggerNotificationRefresh } from './api/client';
 import { useAuth } from './context/AuthContext';
 import { fetchDashboardStats, DashboardStats } from './services/statsService';
 import { updateInvestigationStatusInDb, deleteInvestigationFromDb } from './services/investigationService';
@@ -234,6 +234,7 @@ export const App: React.FC = () => {
       });
       pendingAnalysisRef.current = null;
       loadData();
+      triggerNotificationRefresh();
     }
     setCurrentView('results');
   };
@@ -278,6 +279,37 @@ export const App: React.FC = () => {
     setCasesList((prev) =>
       prev.map((c) => (c.caseId === caseId ? { ...c, status: newStatus } : c))
     );
+    triggerNotificationRefresh();
+  };
+
+  const handleNavigateNotification = async (notification: AppNotification) => {
+    if (notification.resourceType === 'evidence') {
+      if (notification.caseId) {
+        const fetched = await apiClient.getInvestigationById(notification.caseId);
+        if (fetched) setActiveCase(fetched);
+      }
+      setCurrentView('evidence');
+      return;
+    }
+
+    if (notification.resourceType === 'mailbox') {
+      setCurrentView('mailbox');
+      return;
+    }
+
+    if (notification.resourceType === 'security') {
+      setCurrentView('settings');
+      return;
+    }
+
+    if (notification.caseId) {
+      await handleSelectCaseById(notification.caseId);
+      return;
+    }
+
+    if (notification.resourceType === 'email') {
+      setCurrentView('mailbox');
+    }
   };
 
   // 5. Sidebar Nav Selection
@@ -362,6 +394,7 @@ export const App: React.FC = () => {
         onOpenMobileMenu={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
         isMobileMenuOpen={isMobileMenuOpen}
         onSelectCase={handleSelectCaseById}
+        onNavigateNotification={handleNavigateNotification}
         externalAuthRequest={externalAuthRequest}
       />
 

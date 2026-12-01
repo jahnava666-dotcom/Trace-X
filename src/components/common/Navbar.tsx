@@ -10,6 +10,7 @@ import {
   ExternalLink,
   LogIn,
   LogOut,
+  Check,
   CheckCircle2,
   ChevronDown,
   Loader2,
@@ -18,12 +19,23 @@ import {
   ArrowRight,
   Database,
   Sun,
-  Moon
+  Moon,
+  Trash2,
+  Mail,
+  AlertTriangle,
+  Archive,
+  RefreshCw,
+  ShieldCheck
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { AuthModal } from '../auth/AuthModal';
-import { apiClient, AppNotification, GlobalSearchResult } from '../../api/client';
+import {
+  apiClient,
+  AppNotification,
+  GlobalSearchResult,
+  NotificationCounts
+} from '../../api/client';
 import { EmailInvestigationCase } from '../../types/forensics';
 import { RiskBadge } from '../common/RiskBadge';
 
@@ -32,6 +44,7 @@ interface NavbarProps {
   onOpenMobileMenu?: () => void;
   isMobileMenuOpen?: boolean;
   onSelectCase?: (caseId: string) => void;
+  onNavigateNotification?: (notification: AppNotification) => void;
   externalAuthRequest?: {
     mode: 'login' | 'register' | 'forgot';
     message?: string | null;
@@ -44,6 +57,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenMobileMenu,
   isMobileMenuOpen,
   onSelectCase,
+  onNavigateNotification,
   externalAuthRequest
 }) => {
   const { user, profile, signOut } = useAuth();
@@ -85,7 +99,15 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   // Notifications state
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
+  const [notifCounts, setNotifCounts] = useState<NotificationCounts>({
+    total: 0,
+    unread: 0,
+    read: 0,
+    critical: 0
+  });
+  const [notifFilter, setNotifFilter] = useState<'all' | 'unread' | 'read' | 'critical'>('all');
+  const notificationsContainerRef = useRef<HTMLDivElement>(null);
+  const unreadCount = notifCounts.unread;
 
   // 1. Verify Core Engine & Database genuinely on mount
   useEffect(() => {
@@ -123,18 +145,30 @@ export const Navbar: React.FC<NavbarProps> = ({
     };
   }, []);
 
-  // 2. Load genuine notifications from backend API
+  // 2. Load genuine persistent in-app notifications + real-time polling
   useEffect(() => {
     let active = true;
-    apiClient.getNotifications().then((notifs) => {
+
+    const loadNotifications = async () => {
+      const res = await apiClient.getNotifications(notifFilter);
       if (!active) return;
-      setNotifications(notifs);
-      setUnreadCount(notifs.filter((n) => n.unread).length);
-    });
+      setNotifications(res.notifications);
+      setNotifCounts(res.counts);
+    };
+
+    loadNotifications();
+    const timer = setInterval(loadNotifications, 8000);
+    const onRefreshEvent = () => {
+      loadNotifications();
+    };
+    window.addEventListener('tracex:notifications-refresh', onRefreshEvent);
+
     return () => {
       active = false;
+      clearInterval(timer);
+      window.removeEventListener('tracex:notifications-refresh', onRefreshEvent);
     };
-  }, []);
+  }, [notifFilter, user?.id]);
 
   // 3. Debounced Global Search
   useEffect(() => {
@@ -164,6 +198,12 @@ export const Navbar: React.FC<NavbarProps> = ({
     const handleOutsideClick = (e: MouseEvent) => {
       if (searchContainerRef.current && !searchContainerRef.current.contains(e.target as Node)) {
         setIsSearchOpen(false);
+      }
+      if (
+        notificationsContainerRef.current &&
+        !notificationsContainerRef.current.contains(e.target as Node)
+      ) {
+        setShowNotifications(false);
       }
     };
     document.addEventListener('mousedown', handleOutsideClick);
@@ -195,22 +235,128 @@ export const Navbar: React.FC<NavbarProps> = ({
     }
   };
 
-  const handleNotificationClick = (n: AppNotification) => {
-    // Mark as read
-    setNotifications((prev) =>
-      prev.map((item) => (item.id === n.id ? { ...item, unread: false } : item))
-    );
-    setUnreadCount((c) => Math.max(0, c - 1));
+  const handleMarkSingleRead = async (e: React.MouseEvent, id: string) => {
+    e.stopPropagation();
+    const res = await apiClient.markNotificationRead(id);
+    if (res.success) {
+      setNotifications((prev) =>
+        notifFilter === 'unread'
+          ? prev.filter((item) => item.id !== id)
+          : prev.map((item) => (item.id === id ? { ...item, unread: false, isRead: true } : item))
+      );
+      if (res.counts) {
+        setNotifCounts(res.counts);
+      }
+    }
+  };
+
+  const handleDeleteSingleNotification = async (e: React.MouseEvent, id: string) => {
+    e.stopPropagation();
+    const res = await apiClient.deleteNotification(id);
+    if (res.success) {
+      setNotifications((prev) => prev.filter((item) => item.id !== id));
+      if (res.counts) {
+        setNotifCounts(res.counts);
+      }
+    }
+  };
+
+  const handleNotificationClick = async (n: AppNotification) => {
+    if (n.unread) {
+      const res = await apiClient.markNotificationRead(n.id);
+      if (res.success && res.counts) {
+        setNotifCounts(res.counts);
+      }
+      setNotifications((prev) =>
+        notifFilter === 'unread'
+          ? prev.filter((item) => item.id !== n.id)
+          : prev.map((item) => (item.id === n.id ? { ...item, unread: false, isRead: true } : item))
+      );
+    }
     setShowNotifications(false);
 
-    if (n.caseId && onSelectCase) {
+    if (onNavigateNotification) {
+      onNavigateNotification(n);
+    } else if (n.caseId && onSelectCase) {
       onSelectCase(n.caseId);
     }
   };
 
-  const handleMarkAllRead = () => {
-    setNotifications((prev) => prev.map((item) => ({ ...item, unread: false })));
-    setUnreadCount(0);
+  const handleMarkAllRead = async () => {
+    const res = await apiClient.markAllNotificationsRead();
+    if (res.success) {
+      setNotifications((prev) =>
+        notifFilter === 'unread'
+          ? []
+          : prev.map((item) => ({ ...item, unread: false, isRead: true }))
+      );
+      if (res.counts) {
+        setNotifCounts(res.counts);
+      }
+    }
+  };
+
+  const handleClearReadNotifications = async () => {
+    const res = await apiClient.clearReadNotifications();
+    if (res.success) {
+      setNotifications((prev) => prev.filter((item) => item.unread));
+      if (res.counts) {
+        setNotifCounts(res.counts);
+      }
+    }
+  };
+
+  const getCategoryMeta = (category?: string) => {
+    switch (category) {
+      case 'critical_threat':
+        return {
+          label: 'Critical Threat',
+          pillClass: 'bg-red-100 text-red-700 border-red-200 dark:bg-red-950/50 dark:text-red-300 dark:border-red-800',
+          icon: <ShieldAlert className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
+        };
+      case 'high_risk':
+        return {
+          label: 'High Risk',
+          pillClass: 'bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800',
+          icon: <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+        };
+      case 'new_email':
+        return {
+          label: 'New Email',
+          pillClass: 'bg-blue-100 text-blue-700 border-blue-200 dark:bg-blue-950/50 dark:text-blue-300 dark:border-blue-800',
+          icon: <Mail className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+        };
+      case 'evidence':
+        return {
+          label: 'Evidence Vault',
+          pillClass: 'bg-purple-100 text-purple-700 border-purple-200 dark:bg-purple-950/50 dark:text-purple-300 dark:border-purple-800',
+          icon: <Archive className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400 shrink-0" />
+        };
+      case 'investigation':
+        return {
+          label: 'Investigation',
+          pillClass: 'bg-indigo-100 text-indigo-700 border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800',
+          icon: <FileText className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+        };
+      case 'system_sync':
+        return {
+          label: 'System & Sync',
+          pillClass: 'bg-emerald-100 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800',
+          icon: <RefreshCw className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+        };
+      case 'security':
+        return {
+          label: 'Security',
+          pillClass: 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
+          icon: <ShieldCheck className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300 shrink-0" />
+        };
+      default:
+        return {
+          label: 'Alert',
+          pillClass: 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
+          icon: <Bell className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+        };
+    }
   };
 
   const getInitials = () => {
@@ -250,7 +396,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             </div>
             <div className="flex flex-col">
               <div className="flex items-center gap-1.5">
-                <span className="text-lg font-bold tracking-tight text-slate-900 dark:text-white">TRACE-X</span>
+                <span className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">TRACE-X</span>
               </div>
               <span className="hidden text-[10px] font-medium text-slate-500 sm:inline-block dark:text-slate-400">
                 AI Email Threat & Forensic Intelligence
@@ -415,77 +561,188 @@ export const Navbar: React.FC<NavbarProps> = ({
             )}
           </button>
 
-          {/* Notification Bell */}
-          <div className="relative">
+          {/* Notification Bell & Notification Center */}
+          <div ref={notificationsContainerRef} className="relative">
             <button
+              type="button"
               onClick={() => setShowNotifications(!showNotifications)}
-              className="relative rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800 transition-colors cursor-pointer"
+              className="relative rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-colors cursor-pointer"
               aria-label="View security notifications"
             >
               <Bell className="h-5 w-5" />
               {unreadCount > 0 && (
-                <span className="absolute right-1 top-1 flex h-4 min-w-4 px-1 items-center justify-center rounded-full bg-red-600 text-[9px] font-bold text-white shadow-xs">
-                  {unreadCount}
+                <span
+                  data-testid="notification-unread-badge"
+                  className="absolute right-0.5 top-0.5 flex h-4 min-w-4 px-1 items-center justify-center rounded-full bg-red-600 text-[9px] font-bold text-white shadow-xs"
+                >
+                  {unreadCount > 99 ? '99+' : unreadCount}
                 </span>
               )}
             </button>
 
-            {/* Notifications Dropdown */}
+            {/* Notifications Dropdown / Notification Center */}
             {showNotifications && (
-              <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-xl border border-slate-200 bg-white p-2 shadow-2xl shadow-slate-300/60 z-50 animate-in fade-in slide-in-from-top-2 duration-150">
-                <div className="flex items-center justify-between px-3 py-2 border-b border-slate-100">
+              <div
+                data-testid="notification-center-dropdown"
+                className="fixed inset-x-3 top-16 sm:inset-x-auto sm:top-auto sm:absolute sm:right-0 sm:mt-2 sm:w-[420px] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl shadow-slate-300/60 dark:shadow-slate-950/80 z-50 animate-in fade-in slide-in-from-top-2 duration-150 overflow-hidden"
+              >
+                {/* Header */}
+                <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-slate-100 dark:border-slate-800">
                   <div className="flex items-center gap-2">
-                    <span className="text-sm font-semibold text-slate-800">Security Alerts</span>
+                    <span className="text-sm font-bold text-slate-900 dark:text-white">Notification Center</span>
                     {unreadCount > 0 && (
-                      <span className="rounded-full bg-red-100 text-red-700 text-[10px] font-bold px-2 py-0.5">
-                        {unreadCount} New
+                      <span className="rounded-full bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 text-[10px] font-bold px-2 py-0.5 border border-red-200 dark:border-red-800">
+                        {unreadCount} Unread
                       </span>
                     )}
                   </div>
-                  {unreadCount > 0 && (
-                    <button
-                      onClick={handleMarkAllRead}
-                      className="text-xs text-blue-600 hover:text-blue-700 font-medium flex items-center gap-1 cursor-pointer"
-                    >
-                      <CheckCheck className="w-3.5 h-3.5" /> Mark all read
-                    </button>
-                  )}
+                  <div className="flex items-center gap-2.5">
+                    {unreadCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleMarkAllRead}
+                        className="text-[11px] text-blue-600 dark:text-blue-400 hover:text-blue-700 font-semibold flex items-center gap-1 cursor-pointer"
+                      >
+                        <CheckCheck className="w-3.5 h-3.5" /> Mark all read
+                      </button>
+                    )}
+                    {notifCounts.read > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleClearReadNotifications}
+                        className="text-[11px] text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 font-medium flex items-center gap-1 cursor-pointer"
+                      >
+                        Clear read
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-                <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
+                {/* Filter Tabs */}
+                <div className="grid grid-cols-4 gap-1 px-2.5 py-2 bg-slate-50 dark:bg-slate-950/50 border-b border-slate-100 dark:border-slate-800 text-[11px] font-semibold">
+                  {(
+                    [
+                      { id: 'all', label: 'All', count: notifCounts.total },
+                      { id: 'unread', label: 'Unread', count: notifCounts.unread },
+                      { id: 'read', label: 'Read', count: notifCounts.read },
+                      { id: 'critical', label: 'Critical', count: notifCounts.critical }
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setNotifFilter(tab.id)}
+                      className={`rounded-lg py-1 px-1.5 transition-colors cursor-pointer flex items-center justify-center gap-1 ${
+                        notifFilter === tab.id
+                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs border border-slate-200/80 dark:border-slate-700'
+                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      <span>{tab.label}</span>
+                      <span className="text-[9px] font-mono opacity-75">({tab.count})</span>
+                    </button>
+                  ))}
+                </div>
+
+                {/* Notifications List */}
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-80 overflow-y-auto">
                   {notifications.length === 0 ? (
-                    <div className="p-6 text-center text-xs text-slate-400">
-                      No security alerts or audit logs recorded.
+                    <div className="p-8 text-center text-xs text-slate-400 dark:text-slate-500 space-y-1">
+                      <Bell className="w-6 h-6 mx-auto text-slate-300 dark:text-slate-700" />
+                      <p className="font-semibold text-slate-600 dark:text-slate-400">
+                        No {notifFilter !== 'all' ? `${notifFilter} ` : ''}notifications
+                      </p>
+                      <p className="text-[11px]">
+                        Real-time alerts from Gmail sync, threat detection, evidence vault, and security events appear here.
+                      </p>
                     </div>
                   ) : (
-                    notifications.map((n) => (
-                      <div
-                        key={n.id}
-                        onClick={() => handleNotificationClick(n)}
-                        className={`p-3 hover:bg-slate-50 transition-colors rounded-lg cursor-pointer ${
-                          n.unread ? 'bg-blue-50/40' : ''
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <span
-                            className={`text-xs font-semibold ${
-                              n.urgent ? 'text-red-700' : 'text-slate-800'
+                    notifications.map((n) => {
+                      const cat = getCategoryMeta(n.category);
+                      return (
+                        <div
+                          key={n.id}
+                          onClick={() => handleNotificationClick(n)}
+                          className={`p-3 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors cursor-pointer group ${
+                            n.unread
+                              ? n.urgent
+                                ? 'bg-red-50/40 dark:bg-red-950/20'
+                                : 'bg-blue-50/40 dark:bg-blue-950/20'
+                              : ''
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              {n.unread && (
+                                <span
+                                  className={`h-2 w-2 rounded-full shrink-0 ${
+                                    n.urgent ? 'bg-red-600' : 'bg-blue-600'
+                                  }`}
+                                  title="Unread"
+                                />
+                              )}
+                              {cat.icon}
+                              <span
+                                className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded border ${cat.pillClass}`}
+                              >
+                                {cat.label}
+                              </span>
+                              {n.caseId && (
+                                <span className="text-[9px] font-mono font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 px-1.5 py-0.5 rounded truncate max-w-[120px]">
+                                  {n.caseId}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              <span className="text-[10px] text-slate-400 whitespace-nowrap mr-1">
+                                {n.time}
+                              </span>
+                              {n.unread && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => handleMarkSingleRead(e, n.id)}
+                                  title="Mark as read"
+                                  aria-label="Mark notification as read"
+                                  className="p-1 rounded text-slate-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/50 transition-colors cursor-pointer"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={(e) => handleDeleteSingleNotification(e, n.id)}
+                                title="Delete notification"
+                                aria-label="Delete notification"
+                                className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div
+                            className={`text-xs font-semibold mt-1.5 ${
+                              n.urgent
+                                ? 'text-red-700 dark:text-red-300'
+                                : 'text-slate-900 dark:text-slate-100'
                             }`}
                           >
                             {n.title}
-                          </span>
-                          <span className="text-[10px] text-slate-400 whitespace-nowrap">{n.time}</span>
+                          </div>
+                          <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5 line-clamp-2">
+                            {n.desc}
+                          </p>
                         </div>
-                        <p className="text-xs text-slate-600 mt-1 line-clamp-2">{n.desc}</p>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
 
-                <div className="p-2 border-t border-slate-100 text-center">
-                  <span className="text-[11px] text-slate-400">
-                    Real-time security events streamed from SOC audit trail
-                  </span>
+                {/* Footer */}
+                <div className="px-3.5 py-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 flex items-center justify-between text-[10px] text-slate-400">
+                  <span>Live In-App Alert Stream (No SMTP Required)</span>
+                  <span className="font-mono">{notifCounts.total} Total</span>
                 </div>
               </div>
             )}

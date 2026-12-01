@@ -33,16 +33,62 @@ const authFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<
   });
 };
 
+export type NotificationCategory =
+  | 'new_email'
+  | 'critical_threat'
+  | 'high_risk'
+  | 'evidence'
+  | 'investigation'
+  | 'system_sync'
+  | 'security';
+
 export interface AppNotification {
   id: string;
+  userId?: string;
+  category?: NotificationCategory | string;
   caseId?: string | null;
+  resourceType?: 'case' | 'email' | 'evidence' | 'mailbox' | 'security' | string | null;
+  resourceId?: string | null;
   title: string;
   desc: string;
+  description?: string;
+  severity?: 'critical' | 'high' | 'warning' | 'info' | 'success' | string;
   time: string;
+  createdAt?: string | null;
+  readAt?: string | null;
   unread: boolean;
+  isRead?: boolean;
   urgent: boolean;
+  isCritical?: boolean;
   type?: 'threat_alert' | 'audit_event';
 }
+
+export interface NotificationCounts {
+  total: number;
+  unread: number;
+  read: number;
+  critical: number;
+}
+
+export interface InAppNotificationListResponse {
+  notifications: AppNotification[];
+  counts: NotificationCounts;
+}
+
+export interface InAppNotificationPreferences {
+  newEmail: boolean;
+  criticalThreat: boolean;
+  highRisk: boolean;
+  evidence: boolean;
+  systemSync: boolean;
+  updatedAt?: string | null;
+}
+
+export const triggerNotificationRefresh = () => {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('tracex:notifications-refresh'));
+  }
+};
 
 export interface GlobalSearchResult {
   cases: EmailInvestigationCase[];
@@ -102,16 +148,103 @@ export const apiClient = {
   },
 
   // GET /api/notifications
-  getNotifications: async (): Promise<AppNotification[]> => {
+  getNotifications: async (
+    filter: 'all' | 'unread' | 'read' | 'critical' = 'all',
+    limit = 50
+  ): Promise<InAppNotificationListResponse> => {
     try {
-      const res = await fetch(`${API_BASE_URL}/api/notifications`);
+      const res = await authFetch(
+        `${API_BASE_URL}/api/notifications?filter=${encodeURIComponent(filter)}&limit=${limit}`
+      );
       if (res.ok) {
-        return await res.json();
+        const data = await res.json();
+        if (Array.isArray(data)) {
+          const unread = data.filter((n) => n.unread).length;
+          return {
+            notifications: data,
+            counts: {
+              total: data.length,
+              unread,
+              read: data.length - unread,
+              critical: data.filter((n) => n.urgent).length
+            }
+          };
+        }
+        return {
+          notifications: data.notifications || [],
+          counts: data.counts || { total: 0, unread: 0, read: 0, critical: 0 }
+        };
       }
     } catch (err) {
       console.warn('[TRACE-X] Error fetching notifications:', err);
     }
-    return [];
+    return { notifications: [], counts: { total: 0, unread: 0, read: 0, critical: 0 } };
+  },
+
+  // PATCH /api/notifications/:id/read
+  markNotificationRead: async (
+    notificationId: string
+  ): Promise<{ success: boolean; counts?: NotificationCounts }> => {
+    try {
+      const res = await authFetch(
+        `${API_BASE_URL}/api/notifications/${encodeURIComponent(notificationId)}/read`,
+        { method: 'PATCH' }
+      );
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch (err) {
+      console.warn('[TRACE-X] Error marking notification read:', err);
+    }
+    return { success: false };
+  },
+
+  // POST /api/notifications/mark-all-read
+  markAllNotificationsRead: async (): Promise<{ success: boolean; counts?: NotificationCounts }> => {
+    try {
+      const res = await authFetch(`${API_BASE_URL}/api/notifications/mark-all-read`, {
+        method: 'POST'
+      });
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch (err) {
+      console.warn('[TRACE-X] Error marking all notifications read:', err);
+    }
+    return { success: false };
+  },
+
+  // DELETE /api/notifications/:id
+  deleteNotification: async (
+    notificationId: string
+  ): Promise<{ success: boolean; counts?: NotificationCounts }> => {
+    try {
+      const res = await authFetch(
+        `${API_BASE_URL}/api/notifications/${encodeURIComponent(notificationId)}`,
+        { method: 'DELETE' }
+      );
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch (err) {
+      console.warn('[TRACE-X] Error deleting notification:', err);
+    }
+    return { success: false };
+  },
+
+  // DELETE /api/notifications/clear-read
+  clearReadNotifications: async (): Promise<{ success: boolean; counts?: NotificationCounts }> => {
+    try {
+      const res = await authFetch(`${API_BASE_URL}/api/notifications/clear-read`, {
+        method: 'DELETE'
+      });
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch (err) {
+      console.warn('[TRACE-X] Error clearing read notifications:', err);
+    }
+    return { success: false };
   },
 
   // GET /api/health
@@ -1043,6 +1176,7 @@ export const apiClient = {
     success: boolean;
     message?: string;
     settings?: UserSettings;
+    notificationPreferences?: InAppNotificationPreferences;
     providers?: SettingsProviders;
     deliveryStatus?: DeliveryStatus;
   }> => {
@@ -1345,6 +1479,7 @@ export interface SettingsProviders {
 
 export interface UserSettingsResponse {
   settings: UserSettings;
+  notificationPreferences?: InAppNotificationPreferences;
   providers: SettingsProviders;
   deliveryStatus?: DeliveryStatus;
   success?: boolean;
@@ -1355,6 +1490,7 @@ export interface UpdateSettingsPayload {
   fullName?: string;
   emailAlerts?: boolean;
   criticalAlerts?: boolean;
+  notificationPreferences?: Partial<InAppNotificationPreferences>;
   theme?: 'light' | 'dark';
   autoArchiveEvidence?: boolean;
 }
