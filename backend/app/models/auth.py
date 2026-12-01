@@ -81,11 +81,23 @@ class UserAccountModel(Base):
             "createdAt": self.created_at.isoformat() if self.created_at else None
         }
 
+
+class UserSessionVersionModel(Base):
+    """
+    Per-user session token version counter for instant invalidation of prior sessions
+    upon password changes or password resets without altering legacy table schemas.
+    """
+    __tablename__ = "user_session_versions"
+
+    user_id = Column(String(128), primary_key=True, index=True)
+    token_version = Column(Integer, default=1, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
 class PasswordResetTokenModel(Base):
     """
     Single-use cryptographic reset tokens.
     Only the SHA-256 hash of the random token is stored in the database.
-    Tokens are short-lived (15 minutes) and invalidated upon use or re-issuance.
+    Tokens are short-lived (30 minutes) and invalidated upon use or re-issuance.
     """
     __tablename__ = "password_reset_tokens"
 
@@ -97,5 +109,17 @@ class PasswordResetTokenModel(Base):
     expires_at = Column(DateTime, nullable=False)
     is_used = Column(Boolean, default=False, nullable=False)
     attempts = Column(Integer, default=0, nullable=False)
+
+class PasswordResetRateLimitModel(Base):
+    """
+    Persistent rate-limiting ledger for password recovery requests.
+    Tracks requests by normalized email and client IP without revealing account existence.
+    """
+    __tablename__ = "password_reset_rate_limits"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    email = Column(String(255), nullable=False, index=True)
+    client_ip = Column(String(64), nullable=False, index=True)
+    requested_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
 

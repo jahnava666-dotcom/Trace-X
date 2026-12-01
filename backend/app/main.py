@@ -7,6 +7,7 @@ from .core.config import settings
 from .db.init_db import init_db
 from .api.routes import (
     health,
+    auth,
     analyze_email,
     threat_intel,
     geolocation,
@@ -87,6 +88,7 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 # Register API Routers
 app.include_router(health.router, prefix=settings.API_V1_PREFIX)
+app.include_router(auth.router, prefix=settings.API_V1_PREFIX)
 app.include_router(analyze_email.router, prefix=settings.API_V1_PREFIX)
 app.include_router(threat_intel.router, prefix=settings.API_V1_PREFIX)
 app.include_router(geolocation.router, prefix=settings.API_V1_PREFIX)

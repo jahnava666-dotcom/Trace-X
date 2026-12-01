@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from ...db.session import get_db
 from ...core.config import settings
 from ...core.security import (
+    bump_user_token_version,
     hash_password,
     verify_password,
     validate_password_strength,
@@ -413,11 +414,12 @@ def change_password_endpoint(
                 detail="Current password verification failed. Please check your credentials."
             )
 
-    # Update password transactionally
+    # Update password transactionally and invalidate older sessions
     account.password_hash = hash_password(payload.newPassword)
     account.failed_login_attempts = 0
     account.locked_until = None
     account.password_updated_at = now
+    bump_user_token_version(db, account.user_id)
     db.commit()
 
     # Log audit event
@@ -491,7 +493,7 @@ def request_password_reset(
         email=target_email,
         token_hash=token_hash,
         created_at=now,
-        expires_at=now + timedelta(minutes=15),
+        expires_at=now + timedelta(minutes=30),
         is_used=False,
         attempts=0
     )
@@ -500,17 +502,17 @@ def request_password_reset(
 
     # Format email with reset link
     frontend_url = getattr(settings, "FRONTEND_URL", "http://localhost:5173").rstrip("/")
-    reset_link = f"{frontend_url}/?tab=settings&resetToken={raw_token}"
+    reset_link = f"{frontend_url}/reset-password?token={raw_token}"
 
     subject = "[TRACE-X] Password Reset Request"
     text_body = f"""TRACE-X Forensic Intelligence Platform — Password Reset Request
 
 A password reset request was initiated for your account ({target_email}).
-If you requested this change, use the following secure link within the next 15 minutes:
+If you requested this change, use the following secure link within the next 30 minutes:
 
 {reset_link}
 
-This link is single-use and will expire in 15 minutes.
+This link is single-use and will expire in 30 minutes.
 If you did not initiate this request, no action is needed. Your current credentials remain secure.
 """
     html_body = f"""<!DOCTYPE html>
@@ -522,7 +524,7 @@ If you did not initiate this request, no action is needed. Your current credenti
     <div style="margin:24px 0; text-align:center;">
       <a href="{reset_link}" style="background-color:#2563eb; color:#ffffff; padding:12px 24px; border-radius:6px; text-decoration:none; font-weight:700;">Reset Account Password</a>
     </div>
-    <p style="font-size:12px; color:#94a3b8;">This link is valid for 15 minutes and can only be used once.<br>If you did not request this, please contact your security administrator.</p>
+    <p style="font-size:12px; color:#94a3b8;">This link is valid for 30 minutes and can only be used once.<br>If you did not request this, please contact your security administrator.</p>
   </div>
 </body>
 </html>"""
@@ -631,12 +633,13 @@ def confirm_password_reset_endpoint(
             detail="Password reset token has expired. Request a new password reset."
         )
 
-    # Valid token: update account password
+    # Valid token: update account password and invalidate existing sessions
     account = _resolve_or_create_account(db, token_rec.user_id, token_rec.email)
     account.password_hash = hash_password(payload.newPassword)
     account.failed_login_attempts = 0
     account.locked_until = None
     account.password_updated_at = now
+    bump_user_token_version(db, account.user_id)
     token_rec.is_used = True
     db.commit()
 

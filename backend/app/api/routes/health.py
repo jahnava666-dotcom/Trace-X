@@ -130,7 +130,7 @@ def issue_session_token(
 
     authenticated_user = None
     if caller_token:
-        caller_payload = verify_access_token(caller_token)
+        caller_payload = verify_access_token(caller_token, db=db)
         if not caller_payload or not caller_payload.get("sub"):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,

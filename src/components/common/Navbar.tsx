@@ -32,19 +32,35 @@ interface NavbarProps {
   onOpenMobileMenu?: () => void;
   isMobileMenuOpen?: boolean;
   onSelectCase?: (caseId: string) => void;
+  externalAuthRequest?: {
+    mode: 'login' | 'register' | 'forgot';
+    message?: string | null;
+    nonce: number;
+  } | null;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
   onNavigateHome,
   onOpenMobileMenu,
   isMobileMenuOpen,
-  onSelectCase
+  onSelectCase,
+  externalAuthRequest
 }) => {
   const { user, profile, signOut } = useAuth();
   const { isDark, toggleTheme } = useTheme();
   const [showNotifications, setShowNotifications] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [authInitialMode, setAuthInitialMode] = useState<'login' | 'register' | 'forgot'>('login');
+  const [authBannerMsg, setAuthBannerMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (externalAuthRequest) {
+      setAuthInitialMode(externalAuthRequest.mode);
+      setAuthBannerMsg(externalAuthRequest.message || null);
+      setIsAuthModalOpen(true);
+    }
+  }, [externalAuthRequest]);
 
   // Backend Core Engine live verification state
   const [coreEngineState, setCoreEngineState] = useState<{
@@ -499,7 +515,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     <div className="font-semibold text-xs text-slate-900 truncate">{displayName}</div>
                     <div className="text-[11px] text-slate-500 truncate">{user.email}</div>
                     <div className="mt-1 flex items-center gap-1 text-[10px] font-mono text-emerald-600">
-                      <CheckCircle2 className="w-3 h-3" /> Authenticated via Supabase
+                      <CheckCircle2 className="w-3 h-3" /> Authenticated SOC Session
                     </div>
                   </div>
 
@@ -512,7 +528,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       className="w-full flex items-center gap-2 px-3 py-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors text-left cursor-pointer"
                     >
                       <LogOut className="w-4 h-4" />
-                      <span>Sign Out</span>
+                      <span>Logout</span>
                     </button>
                   </div>
                 </div>
@@ -521,11 +537,15 @@ export const Navbar: React.FC<NavbarProps> = ({
           ) : (
             <div className="flex items-center gap-2 pl-2 border-l border-slate-200">
               <button
-                onClick={() => setIsAuthModalOpen(true)}
+                onClick={() => {
+                  setAuthInitialMode('login');
+                  setAuthBannerMsg(null);
+                  setIsAuthModalOpen(true);
+                }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 shadow-sm transition-all cursor-pointer"
               >
                 <LogIn className="w-3.5 h-3.5" />
-                <span>Sign In</span>
+                <span>Login</span>
               </button>
             </div>
           )}
@@ -535,7 +555,12 @@ export const Navbar: React.FC<NavbarProps> = ({
       {/* Auth Modal */}
       <AuthModal
         isOpen={isAuthModalOpen}
-        onClose={() => setIsAuthModalOpen(false)}
+        initialMode={authInitialMode}
+        bannerMessage={authBannerMsg}
+        onClose={() => {
+          setIsAuthModalOpen(false);
+          setAuthBannerMsg(null);
+        }}
       />
     </>
   );

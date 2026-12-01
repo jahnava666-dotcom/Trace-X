@@ -1155,6 +1155,160 @@ export const apiClient = {
         recipient: email
       };
     }
+  },
+
+  // POST /api/auth/login
+  login: async (email: string, password: string): Promise<AuthSessionResponse> => {
+    try {
+      const res = await authFetch(`${API_BASE_URL}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { success: false, message: data.detail || 'Invalid email or password.' };
+      }
+      return data;
+    } catch (err) {
+      return {
+        success: false,
+        message: err instanceof Error ? err.message : 'Unable to reach authentication server.'
+      };
+    }
+  },
+
+  // POST /api/auth/register
+  register: async (email: string, password: string, fullName: string): Promise<AuthSessionResponse> => {
+    try {
+      const res = await authFetch(`${API_BASE_URL}/api/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password, fullName })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { success: false, message: data.detail || 'Registration failed.' };
+      }
+      return data;
+    } catch (err) {
+      return {
+        success: false,
+        message: err instanceof Error ? err.message : 'Unable to reach registration server.'
+      };
+    }
+  },
+
+  // GET /api/auth/me
+  getCurrentUser: async (): Promise<{ authenticated: boolean; user?: AuthUserPayload }> => {
+    try {
+      const res = await authFetch(`${API_BASE_URL}/api/auth/me`);
+      if (!res.ok) return { authenticated: false };
+      return await res.json();
+    } catch {
+      return { authenticated: false };
+    }
+  },
+
+  // POST /api/auth/logout
+  logout: async (): Promise<void> => {
+    try {
+      await authFetch(`${API_BASE_URL}/api/auth/logout`, { method: 'POST' });
+    } catch {
+      // Non-blocking logout
+    }
+  },
+
+  // POST /api/auth/forgot-password
+  forgotPassword: async (email: string): Promise<ForgotPasswordResponse> => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/auth/forgot-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        return {
+          status: data.status || 'SUCCESS',
+          message:
+            data.message ||
+            'If an account with that email address exists, password recovery instructions have been sent.'
+        };
+      }
+      const detailObj = typeof data.detail === 'object' && data.detail !== null ? data.detail : null;
+      const detailMsg =
+        detailObj?.message ||
+        (typeof data.detail === 'string' ? data.detail : null) ||
+        data.message ||
+        'Password recovery request failed.';
+      const statusCode =
+        detailObj?.status ||
+        (res.status === 503
+          ? 'NOT_CONFIGURED'
+          : res.status === 429
+          ? 'RATE_LIMITED'
+          : res.status === 502
+          ? 'DELIVERY_ERROR'
+          : 'ERROR');
+
+      return {
+        status: statusCode,
+        message: detailMsg,
+        missingEnvVars: detailObj?.missingEnvVars
+      };
+    } catch (err) {
+      return {
+        status: 'ERROR',
+        message: err instanceof Error ? err.message : 'Network error communicating with recovery service.'
+      };
+    }
+  },
+
+  // GET /api/auth/verify-reset-token
+  verifyResetToken: async (token: string): Promise<{ valid: boolean; reason?: string; message?: string; expiresAt?: string }> => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/auth/verify-reset-token?token=${encodeURIComponent(token)}`);
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.valid) {
+        return { valid: true, expiresAt: data.expiresAt };
+      }
+      return {
+        valid: false,
+        message: data.detail || 'This password reset link is invalid or has expired.'
+      };
+    } catch (err) {
+      return {
+        valid: false,
+        message: err instanceof Error ? err.message : 'Unable to verify password reset link.'
+      };
+    }
+  },
+
+  // POST /api/auth/reset-password
+  confirmPublicPasswordReset: async (payload: {
+    token: string;
+    newPassword: string;
+    confirmPassword: string;
+  }): Promise<{ success: boolean; message: string }> => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/auth/reset-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { success: false, message: data.detail || 'Failed to reset password.' };
+      }
+      return { success: true, message: data.message || 'Your password has been updated. Please login with your new password.' };
+    } catch (err) {
+      return {
+        success: false,
+        message: err instanceof Error ? err.message : 'Network error resetting password.'
+      };
+    }
   }
 };
 
@@ -1209,6 +1363,28 @@ export interface PasswordResetResponse {
   status: 'NOT_CONFIGURED' | 'SUCCESS';
   message: string;
   email: string;
+}
+
+export interface AuthUserPayload {
+  id: string;
+  email: string;
+  fullName: string;
+  role: string;
+}
+
+export interface AuthSessionResponse {
+  success: boolean;
+  accessToken?: string;
+  tokenType?: string;
+  expiresIn?: number;
+  user?: AuthUserPayload;
+  message?: string;
+}
+
+export interface ForgotPasswordResponse {
+  status: 'SUCCESS' | 'NOT_CONFIGURED' | 'DELIVERY_ERROR' | 'RATE_LIMITED' | 'ERROR';
+  message: string;
+  missingEnvVars?: string[];
 }
 
 export interface ChatActionItem {

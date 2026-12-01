@@ -12,7 +12,9 @@ from ..models.auth import (
     OAuthStateModel,
     SingleUseAuthCodeModel,
     UserAccountModel,
-    PasswordResetTokenModel
+    UserSessionVersionModel,
+    PasswordResetTokenModel,
+    PasswordResetRateLimitModel
 )
 from ..models.settings import UserSettingsModel
 from ..models.notification_outbox import NotificationOutboxModel

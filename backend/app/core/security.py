@@ -5,7 +5,7 @@ import json
 import time
 import re
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Tuple, Optional, Dict, Any, Set
 
@@ -102,7 +102,12 @@ def get_audit_checkpoint_key() -> Tuple[bytes, str]:
     return chk_key.encode("utf-8"), key_id
     return sign_key.encode("utf-8")
 
-def create_access_token(user_id: str, role: str = "analyst", expires_in_seconds: int = 86400) -> str:
+def create_access_token(
+    user_id: str,
+    role: str = "analyst",
+    expires_in_seconds: int = 86400,
+    token_version: Optional[int] = None
+) -> str:
     """
     Generate a cryptographically signed HMAC-SHA256 session token.
     Token format: <base64url_payload>.<base64url_signature>
@@ -110,13 +115,15 @@ def create_access_token(user_id: str, role: str = "analyst", expires_in_seconds:
     if not user_id or not user_id.strip():
         raise ValueError("Cannot issue token for empty or null user_id.")
 
-    payload = {
+    payload: Dict[str, Any] = {
         "jti": secrets.token_hex(16),
         "sub": user_id.strip(),
         "role": role,
         "iat": int(time.time()),
         "exp": int(time.time()) + expires_in_seconds
     }
+    if token_version is not None:
+        payload["tv"] = int(token_version)
     raw_payload = base64.urlsafe_b64encode(json.dumps(payload, separators=(',', ':')).encode("utf-8")).decode("utf-8").rstrip("=")
     signature = hmac.new(_get_signing_key(), raw_payload.encode("utf-8"), hashlib.sha256).digest()
     raw_signature = base64.urlsafe_b64encode(signature).decode("utf-8").rstrip("=")
@@ -157,6 +164,31 @@ def revoke_access_token(token: str, db=None) -> bool:
         return True
     except Exception:
         return False
+
+def get_user_token_version(db, user_id: str) -> int:
+    """Retrieve the active session version for a user without altering existing schemas."""
+    if db is None or not user_id:
+        return 1
+    from ..models.auth import UserSessionVersionModel
+    rec = db.query(UserSessionVersionModel).filter(UserSessionVersionModel.user_id == user_id).first()
+    return int(rec.token_version) if rec else 1
+
+
+def bump_user_token_version(db, user_id: str) -> int:
+    """Increment the session version for a user to invalidate all previously issued tokens."""
+    if db is None or not user_id:
+        return 1
+    from ..models.auth import UserSessionVersionModel
+    now = datetime.utcnow()
+    rec = db.query(UserSessionVersionModel).filter(UserSessionVersionModel.user_id == user_id).first()
+    if rec:
+        rec.token_version = int(rec.token_version or 1) + 1
+        rec.updated_at = now
+        return int(rec.token_version)
+    rec = UserSessionVersionModel(user_id=user_id, token_version=2, updated_at=now)
+    db.add(rec)
+    return 2
+
 
 def is_token_revoked(jti: Optional[str], raw_signature: str, db=None) -> bool:
     """Check revocation status against fast cache and persistent shared database."""
@@ -205,6 +237,23 @@ def verify_access_token(token: str, db=None) -> Optional[Dict[str, Any]]:
 
         if not payload.get("sub") or not isinstance(payload.get("sub"), str):
             return None  # Malformed identity claim
+
+        # Validate session token version / password-change invalidation against persistent user state
+        if db is not None:
+            if payload.get("tv") is not None:
+                current_tv = get_user_token_version(db, payload["sub"])
+                if current_tv != int(payload["tv"]):
+                    return None  # Session invalidated by password change/reset
+            else:
+                from ..models.auth import UserAccountModel
+                account = db.query(UserAccountModel).filter(
+                    UserAccountModel.user_id == payload["sub"]
+                ).first()
+                if account and account.password_updated_at and account.created_at:
+                    if (account.password_updated_at - account.created_at) > timedelta(seconds=1):
+                        pwd_ts = int(account.password_updated_at.replace(tzinfo=timezone.utc).timestamp())
+                        if int(payload.get("iat", 0)) < pwd_ts:
+                            return None
 
         return payload
     except Exception:

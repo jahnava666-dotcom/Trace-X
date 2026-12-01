@@ -12,6 +12,7 @@ import { ThreatIntelView } from './components/pages/ThreatIntelView';
 import { ReportsView } from './components/pages/ReportsView';
 import { SettingsView } from './components/pages/SettingsView';
 import { GmailInboxView } from './components/mailbox/GmailInboxView';
+import { ResetPasswordView } from './components/auth/ResetPasswordView';
 import { EmailInvestigationCase } from './types/forensics';
 import { apiClient } from './api/client';
 import { useAuth } from './context/AuthContext';
@@ -36,16 +37,34 @@ export const App: React.FC = () => {
     | 'threat-intel'
     | 'reports'
     | 'settings'
+    | 'reset-password'
   >(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const tabParam = params.get('tab');
+      if (window.location.pathname === '/reset-password' || tabParam === 'reset-password') {
+        return 'reset-password';
+      }
       if (tabParam && ['dashboard', 'mailbox', 'analyze', 'investigations', 'evidence', 'threat-intel', 'reports', 'settings'].includes(tabParam)) {
         return tabParam as any;
       }
     }
     return 'landing';
   });
+
+  const [resetPageToken, setResetPageToken] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('token') || params.get('resetToken') || '';
+    }
+    return '';
+  });
+
+  const [externalAuthRequest, setExternalAuthRequest] = useState<{
+    mode: 'login' | 'register' | 'forgot';
+    message?: string | null;
+    nonce: number;
+  } | null>(null);
 
   const [activeCase, setActiveCase] = useState<EmailInvestigationCase | null>(null);
   const [casesList, setCasesList] = useState<EmailInvestigationCase[]>([]);
@@ -89,8 +108,18 @@ export const App: React.FC = () => {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const tabParam = params.get('tab');
-    if (tabParam && ['dashboard', 'mailbox', 'analyze', 'investigations', 'evidence', 'threat-intel', 'reports', 'settings'].includes(tabParam)) {
+    if (window.location.pathname === '/reset-password' || tabParam === 'reset-password') {
+      setResetPageToken(params.get('token') || params.get('resetToken') || '');
+      setCurrentView('reset-password');
+    } else if (tabParam && ['dashboard', 'mailbox', 'analyze', 'investigations', 'evidence', 'threat-intel', 'reports', 'settings'].includes(tabParam)) {
       setCurrentView(tabParam as any);
+    }
+    const authParam = params.get('auth');
+    if (authParam && ['login', 'register', 'forgot'].includes(authParam)) {
+      setExternalAuthRequest({
+        mode: authParam as 'login' | 'register' | 'forgot',
+        nonce: Date.now()
+      });
     }
     const caseIdParam = params.get('caseId');
     if (caseIdParam) {
@@ -280,6 +309,33 @@ export const App: React.FC = () => {
     }
   };
 
+  // Render Dedicated Reset Password Page
+  if (currentView === 'reset-password') {
+    return (
+      <ResetPasswordView
+        token={resetPageToken}
+        onNavigateToLogin={(bannerMessage) => {
+          window.history.replaceState({}, document.title, '/?tab=dashboard');
+          setCurrentView('dashboard');
+          setExternalAuthRequest({
+            mode: 'login',
+            message: bannerMessage || null,
+            nonce: Date.now()
+          });
+        }}
+        onRequestNewLink={() => {
+          window.history.replaceState({}, document.title, '/?tab=dashboard');
+          setCurrentView('dashboard');
+          setExternalAuthRequest({
+            mode: 'forgot',
+            message: null,
+            nonce: Date.now()
+          });
+        }}
+      />
+    );
+  }
+
   // Render Landing Page
   if (currentView === 'landing') {
     return (
@@ -306,6 +362,7 @@ export const App: React.FC = () => {
         onOpenMobileMenu={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
         isMobileMenuOpen={isMobileMenuOpen}
         onSelectCase={handleSelectCaseById}
+        externalAuthRequest={externalAuthRequest}
       />
 
       <div className="flex-1 flex overflow-hidden">

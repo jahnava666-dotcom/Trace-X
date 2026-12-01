@@ -4,7 +4,15 @@ from .threat_intel import ThreatIndicatorModel
 from .audit import AuditLogModel
 from .report import ReportModel
 from .gmail import GmailAccountModel, GmailSyncedMessageModel, GmailSyncLogModel
-from .auth import RevokedTokenModel, OAuthStateModel, SingleUseAuthCodeModel
+from .auth import (
+    RevokedTokenModel,
+    OAuthStateModel,
+    SingleUseAuthCodeModel,
+    UserAccountModel,
+    UserSessionVersionModel,
+    PasswordResetTokenModel,
+    PasswordResetRateLimitModel
+)
 from .settings import UserSettingsModel
 from .notification_outbox import NotificationOutboxModel
 
@@ -20,6 +28,10 @@ __all__ = [
     "RevokedTokenModel",
     "OAuthStateModel",
     "SingleUseAuthCodeModel",
+    "UserAccountModel",
+    "UserSessionVersionModel",
+    "PasswordResetTokenModel",
+    "PasswordResetRateLimitModel",
     "UserSettingsModel",
     "NotificationOutboxModel"
 ]
